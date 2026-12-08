@@ -93,8 +93,8 @@ try {
 
   if (-not $SkipTests) {
     Step "Required tests: the Windows port and the updater"
-    Run "Windows port tests" { uv run --no-sync pytest -q -p no:cacheprovider tests/test_windows_port.py tests/test_windows_no_console.py } (Join-Path $Logs "tests-required.log")
-    Run "Updater tests" { node --test tests/desktop_updates_windows.js tests/desktop_updates.js tests/desktop_release_updates.js } (Join-Path $Logs "tests-required.log")
+    Run "Windows port tests" { uv run --no-sync pytest -q -p no:cacheprovider tests/test_windows_port.py tests/test_windows_no_console.py tests/test_windows_extras.py } (Join-Path $Logs "tests-required.log")
+    Run "Updater tests" { node --test tests/desktop_updates_windows.js tests/desktop_updates.js tests/desktop_release_updates.js tests/desktop_about_windows.js tests/desktop_tray_windows.js } (Join-Path $Logs "tests-required.log")
     if ($FullSuite) {
       Step "Upstream's whole suite (information only)"
       $ErrorActionPreference = "Continue"
@@ -113,8 +113,10 @@ try {
   try {
     $env:CSC_IDENTITY_AUTO_DISCOVERY = "false"
     $env:FREEHAND_WIN_VERSION = $Version
+    $env:FREEHAND_UPSTREAM_TAG = $Ref                 # Help -> About Freehand names the upstream build
+    $env:FREEHAND_UPSTREAM_COMMIT = (git rev-parse HEAD)
     Run "electron-builder" { npx electron-builder --config electron-builder.win.js --win nsis --x64 --publish never } (Join-Path $Logs "electron-builder.log")
-  } finally { Pop-Location; Remove-Item Env:FREEHAND_WIN_VERSION -ErrorAction SilentlyContinue }
+  } finally { Pop-Location; Remove-Item Env:FREEHAND_WIN_VERSION, Env:FREEHAND_UPSTREAM_TAG, Env:FREEHAND_UPSTREAM_COMMIT -ErrorAction SilentlyContinue }
 
   $built = Join-Path $src "desktop\release-win"
   $exe = "Freehand-Unofficial-Windows-$Version-x64-Setup.exe"

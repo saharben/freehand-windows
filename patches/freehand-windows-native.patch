@@ -10,10 +10,10 @@ index 459835c..48d9476 100644
  /desktop/.pyinstaller/
 diff --git a/desktop/electron-builder.win.js b/desktop/electron-builder.win.js
 new file mode 100644
-index 0000000..49a57e8
+index 0000000..2332bcc
 --- /dev/null
 +++ b/desktop/electron-builder.win.js
-@@ -0,0 +1,51 @@
+@@ -0,0 +1,54 @@
 +// UNOFFICIAL Windows x64 build of the desktop app: `npx electron-builder --config electron-builder.win.js --win`.
 +// Not a Microsoft build. A different appId and product name keep it apart from any future official Windows build.
 +// It updates from its own GitHub releases (saharben/freehand-windows), never from Microsoft's: updates.js reads
@@ -25,6 +25,8 @@ index 0000000..49a57e8
 +const OWNER = process.env.FREEHAND_WIN_OWNER || "saharben";
 +const REPO = process.env.FREEHAND_WIN_REPO || "freehand-windows";
 +const VERSION = process.env.FREEHAND_WIN_VERSION;
++// what Help -> About Freehand names as the upstream build (Build-FreehandWindows.ps1 sets both)
++const UPSTREAM = { tag: process.env.FREEHAND_UPSTREAM_TAG || "", commit: process.env.FREEHAND_UPSTREAM_COMMIT || "" };
 +if (VERSION !== undefined && !/^\d+\.\d+\.\d+-(?:[0-9A-Za-z.-]+\.)?win\.\d+$/.test(VERSION)) {
 +  throw new Error(`FREEHAND_WIN_VERSION must look like 0.1.3-win.1, not ${VERSION}`);
 +}
@@ -38,12 +40,13 @@ index 0000000..49a57e8
 +  // electron-builder writes app-update.yml (resources) and latest.yml (next to the installer) from this
 +  publish: [{ provider: "github", owner: OWNER, repo: REPO, releaseType: "release" }],
 +  extraMetadata: { productName: NAME, freehandUnofficialWindows: true, freehandUpdateRepo: `${OWNER}/${REPO}`,
-+                   ...(VERSION ? { version: VERSION } : {}) },
-+  files: base.files.filter((name) => name !== "build/icon-mac.png"),
++                   freehandUpstream: UPSTREAM, ...(VERSION ? { version: VERSION } : {}) },
++  files: [...base.files.filter((name) => name !== "build/icon-mac.png"), "windows/about.js", "windows/tray.js"],
 +  extraResources: [{ from: "runtime/freehand", to: "freehand", filter: ["**/*"] }],
 +  extraFiles: [
 +    { from: "../LICENSE", to: "LICENSE.txt" },
 +    { from: "windows/NOTICE-UNOFFICIAL.txt", to: "NOTICE-UNOFFICIAL.txt" },
++    { from: "../THIRD_PARTY_NOTICES.md", to: "THIRD_PARTY_NOTICES.txt" },
 +  ],
 +  directories: { output: "release-win" },
 +  win: {
@@ -66,19 +69,21 @@ index 0000000..49a57e8
 +  },
 +};
 diff --git a/desktop/main.js b/desktop/main.js
-index be5b3ff..5617310 100644
+index be5b3ff..19daaad 100644
 --- a/desktop/main.js
 +++ b/desktop/main.js
-@@ -19,6 +19,8 @@ const SMOKE = process.env.FREEHAND_DESKTOP_SMOKE === "1";   // load the page, re
+@@ -19,7 +19,10 @@ const SMOKE = process.env.FREEHAND_DESKTOP_SMOKE === "1";   // load the page, re
  const recovery = require("./recovery");
  const { createNotices } = require("./notice");
  const INSTALL = "curl -LsSf https://raw.githubusercontent.com/microsoft/FreeHand/main/install.sh | sh";
 +// The unofficial Windows build (desktop/windows/): a native CLI (freehand.exe); it updates from its own releases.
 +const WINDOWS = process.platform === "win32";
  let win = null;
++let tray = null;                                      // Windows: minimize to tray on close (desktop/windows/tray.js)
  let unseenTurns = 0;
  let serviceBin = null, restarting = null, serviceStale = false;
-@@ -29,19 +31,20 @@ let allowedOrigin = null;                             // updated whenever keepSe
+ let address = null;                                   // the page's address, token included
+@@ -29,19 +32,20 @@ let allowedOrigin = null;                             // updated whenever keepSe
  // looked at too. FREEHAND_BIN names the command outright.
  function findFreehand() {
    if (process.env.FREEHAND_BIN) return process.env.FREEHAND_BIN;
@@ -101,16 +106,94 @@ index be5b3ff..5617310 100644
      try {
        fs.accessSync(candidate, fs.constants.X_OK);
        return candidate;
-@@ -91,7 +94,8 @@ const rememberFolder = (folder) => { if (folder === null || isFolder(folder)) re
+@@ -91,7 +95,10 @@ const rememberFolder = (folder) => { if (folder === null || isFolder(folder)) re
  function startServer(bin) {
    return new Promise((resolve, reject) => {
      let out = "", err = "";
 -    const run = spawn(bin, ["web", "--background"], { cwd: lastFolder(), stdio: ["ignore", "pipe", "pipe"] });
 +    const run = spawn(bin, ["web", "--background"], { cwd: lastFolder(), stdio: ["ignore", "pipe", "pipe"],
-+      ...(WINDOWS ? { windowsHide: true, env: { ...process.env, PYTHONUTF8: "1" } } : {}) });
++      // Windows: started without any console (DETACHED_PROCESS), so none can be shown while it starts the server,
++      // whatever the console host or default terminal; the server it starts has a hidden console of its own
++      ...(WINDOWS ? { windowsHide: true, detached: true, env: { ...process.env, PYTHONUTF8: "1" } } : {}) });
      const timer = setTimeout(() => { run.kill();
        reject(new Error("Local service startup timed out (45 seconds).")); }, 45000);
      run.on("error", (error) => { clearTimeout(timer); reject(error); });
+@@ -203,6 +210,10 @@ function buildMenu() {
+         const result = await checkUpdates();
+         dialog.showMessageBox(win, { type: "info", message: result.message });
+       } },
++      // the unofficial Windows build's version, its upstream, and its licenses (desktop/windows/about.js)
++      ...(WINDOWS ? [{ type: "separator" }, { label: "About Freehand", click: () => require("./windows/about")
++        .showAbout({ dialog, shell, win, pkg: require("./package.json"), version: app.getVersion(),
++          installDir: path.dirname(app.getPath("exe")), fileExists: fs.existsSync }) }] : []),
+     ] },
+   ]));
+ }
+@@ -226,6 +237,7 @@ function createWindow(url) {
+       path.join(__dirname, "..", "src", "freehand", "web"), () => allowedOrigin);
+   }
+   win.on("close", () => { if (!SMOKE && !win.isFullScreen()) remember({ bounds: win.getNormalBounds() }); });
++  if (tray) tray.attach(win);
+   win.on("focus", () => {
+     notices.clear();
+     unseenTurns = 0;
+@@ -326,12 +338,27 @@ if (SMOKE) app.setPath("userData", fs.mkdtempSync(path.join(os.tmpdir(), "freeha
+ if (!app.requestSingleInstanceLock()) {
+   app.quit();
+ } else {
+-  app.on("second-instance", () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
++  app.on("second-instance", () => {
++    if (tray) tray.show();                            // the window may be hidden in the tray
++    else if (win) { if (win.isMinimized()) win.restore(); win.focus(); }
++  });
+   app.on("before-quit", () => { app.isQuitting = true; });   // the server and its running turns carry on
+   app.on("window-all-closed", () => app.quit());
+   app.whenReady().then(async () => {
+     if (app.dock && !app.isPackaged) app.dock.setIcon(DOCK_ICON);   // run from source, the Dock would show Electron's
+     buildMenu();
++    if (WINDOWS && !SMOKE) {
++      const { Tray, Notification, autoUpdater } = require("electron");
++      const image = nativeImage.createFromPath(ICON);
++      tray = require("./windows/tray").createTray({ app, Tray, Menu, Notification,
++        image: image.getSize().width > 32 ? image.resize({ width: 32, height: 32, quality: "best" }) : image,
++        readState, remember, getWindow: () => win,
++        checkUpdates: async () => {
++          const result = await checkUpdates();
++          dialog.showMessageBox(win && win.isVisible() ? win : undefined, { type: "info", message: result.message });
++        },
++        onUpdateQuit: (mark) => autoUpdater.on("before-quit-for-update", mark) });
++    }
+     await launchWithRecovery();
+   });
+ }
+@@ -473,6 +500,13 @@ async function checkUpdates() {
+   }
+   return installedUpdates();
+ }
++// Settings -> General: Minimize to tray on close (the Windows build only)
++ipcMain.handle("tray-on-close", (event) => { assertTrusted(event); return tray ? tray.enabled() : null; });
++ipcMain.handle("set-tray-on-close", (event, on) => {
++  assertTrusted(event);
++  if (!tray || typeof on !== "boolean") throw new Error("Not available");
++  return tray.set(on);
++});
+ ipcMain.handle("check-updates", (event) => {
+   if (!trusted(event)) throw new Error("Untrusted window");
+   return checkUpdates();
+diff --git a/desktop/preload.js b/desktop/preload.js
+index 3da6e55..a1d2710 100644
+--- a/desktop/preload.js
++++ b/desktop/preload.js
+@@ -10,6 +10,9 @@ contextBridge.exposeInMainWorld("freehandDesktop", {
+   saveAs: (name) => ipcRenderer.invoke("save-as", String(name)),
+   restartService: () => ipcRenderer.invoke("restart-service"),
+   checkUpdates: () => ipcRenderer.invoke("check-updates"),
++  // the Windows build: Settings -> General -> Minimize to tray on close (null where there is no tray)
++  trayOnClose: () => ipcRenderer.invoke("tray-on-close"),
++  setTrayOnClose: (on) => ipcRenderer.invoke("set-tray-on-close", Boolean(on)),
+   saveUIState: (changes) => ipcRenderer.invoke("save-ui-state", changes),
+   ackUIState: (changes) => ipcRenderer.invoke("ack-ui-state", changes),
+   lastFolder: () => ipcRenderer.invoke("last-folder"),
 diff --git a/desktop/scripts/bundle-cli.py b/desktop/scripts/bundle-cli.py
 new file mode 100644
 index 0000000..255431c
@@ -240,6 +323,171 @@ index 0000000..ca32f96
 +
 +Third-party components bundled with the app (Electron, Python, and Python packages such
 +as pywinpty) keep their own licenses.
+diff --git a/desktop/windows/about.js b/desktop/windows/about.js
+new file mode 100644
+index 0000000..2731d30
+--- /dev/null
++++ b/desktop/windows/about.js
+@@ -0,0 +1,64 @@
++// Help -> About Freehand, in the unofficial Windows build only (desktop/electron-builder.win.js ships this file).
++// What it shows comes from package.json as electron-builder.win.js wrote it: the version (<upstream>-win.<n>), the
++// upstream tag and commit it was built from, and the repository its updates come from.
++"use strict";
++const path = require("node:path");
++
++const DISCLAIMER = "Unofficial Windows build, not affiliated with Microsoft. It is not sponsored or endorsed by "
++  + "Microsoft; FreeHand is Microsoft's project.";
++
++// The upstream version a Windows build was made from: 0.1.3-win.2 -> 0.1.3, 0.2.0-beta.1.win.1 -> 0.2.0-beta.1.
++function upstreamOf(version) {
++  return String(version || "").replace(/[-.]win\.\d+$/, "");
++}
++
++function aboutInfo(pkg, version, versions = process.versions) {
++  const repo = /^[\w.-]+\/[\w.-]+$/.test(pkg.freehandUpdateRepo || "") ? pkg.freehandUpdateRepo
++    : "saharben/freehand-windows";
++  const upstream = pkg.freehandUpstream || {};
++  const tag = upstream.tag || `v${upstreamOf(version)}`;
++  const commit = /^[0-9a-f]{7,40}$/.test(upstream.commit || "") ? upstream.commit.slice(0, 12) : "";
++  return {
++    title: "About Freehand",
++    message: `${pkg.productName || "Freehand (Unofficial Windows)"} ${version}`,
++    detail: [
++      `Built from microsoft/FreeHand ${tag}${commit ? ` (commit ${commit})` : ""} with the Windows port patch.`,
++      "",
++      DISCLAIMER,
++      "",
++      `Repository and updates: https://github.com/${repo}`,
++      `Electron ${versions.electron || "?"} · Chromium ${versions.chrome || "?"} · Node.js ${versions.node || "?"}`,
++      "",
++      "FreeHand: Copyright (c) Microsoft Corporation, MIT License.",
++      "Windows port: Copyright (c) 2026 ADADP AI LTD, MIT License.",
++      "Bundled components (Electron, Chromium, Python and its packages) keep their own licenses.",
++    ].join("\n"),
++    repoUrl: `https://github.com/${repo}`,
++    buttons: ["OK", "Open repository", "License and notices", "Third-party notices"],
++  };
++}
++
++// The files a button opens, all installed next to the app's .exe by electron-builder.win.js.
++function noticeFiles(installDir) {
++  return {
++    license: path.join(installDir, "NOTICE-UNOFFICIAL.txt"),
++    thirdParty: path.join(installDir, "THIRD_PARTY_NOTICES.txt"),
++    chromium: path.join(installDir, "LICENSES.chromium.html"),
++  };
++}
++
++async function showAbout({ dialog, shell, win, pkg, version, installDir, fileExists }) {
++  const info = aboutInfo(pkg, version);
++  const files = noticeFiles(installDir);
++  const answer = await dialog.showMessageBox(win, { type: "info", title: info.title, message: info.message,
++    detail: info.detail, buttons: info.buttons, defaultId: 0, cancelId: 0, noLink: true });
++  if (answer.response === 1) await shell.openExternal(info.repoUrl);
++  else if (answer.response === 2) await shell.openPath(files.license);
++  else if (answer.response === 3) {
++    await shell.openPath(files.thirdParty);
++    if (fileExists(files.chromium)) await shell.openPath(files.chromium);
++  }
++  return answer.response;
++}
++
++module.exports = { aboutInfo, noticeFiles, showAbout, upstreamOf, DISCLAIMER };
+diff --git a/desktop/windows/tray.js b/desktop/windows/tray.js
+new file mode 100644
+index 0000000..93ec327
+--- /dev/null
++++ b/desktop/windows/tray.js
+@@ -0,0 +1,89 @@
++// Minimize to tray on close, in the unofficial Windows build only (desktop/electron-builder.win.js ships this file).
++// With the setting on (the default), closing the window hides it behind a notification-area icon instead of
++// quitting; the icon's menu shows it again, checks for updates, or quits. Every real quit still quits: Quit in the
++// tray menu, File -> Quit or Ctrl+Q, Windows shutting down or signing out, and an update's quit-and-install all set
++// app.isQuitting first (the app's before-quit), and a window being closed while quitting is let go.
++"use strict";
++
++const TOOLTIP = "Freehand (Unofficial Windows)";
++const NOTICE = { title: "Freehand is still running",
++  body: "Freehand is still running in the tray. Click its icon to open it, or choose Quit from its menu to exit." };
++
++// the setting, kept with the other desktop preferences (state.json): on unless turned off
++function trayOnClose(state) {
++  return !state || state.minimizeToTray !== false;
++}
++
++function createTray({ app, Tray, Menu, Notification, image, readState, remember, checkUpdates, getWindow,
++  onUpdateQuit = null }) {
++  let tray = null;
++
++  const show = () => {
++    const win = getWindow();
++    if (!win || win.isDestroyed()) return false;
++    if (win.isMinimized()) win.restore();
++    win.show();
++    win.focus();
++    return true;
++  };
++  const menu = () => Menu.buildFromTemplate([
++    { label: "Show Freehand", click: () => show() },
++    { label: "Check for Updates…", click: () => checkUpdates() },
++    { type: "separator" },
++    { label: "Quit", click: () => { app.isQuitting = true; app.quit(); } },
++  ]);
++  const ensure = () => {
++    if (tray && !tray.isDestroyed()) return tray;
++    tray = new Tray(image);
++    tray.setToolTip(TOOLTIP);
++    tray.setContextMenu(menu());
++    tray.on("click", () => show());
++    tray.on("double-click", () => show());
++    return tray;
++  };
++  const drop = () => {
++    if (tray && !tray.isDestroyed()) tray.destroy();
++    tray = null;
++  };
++  const enabled = () => trayOnClose(readState());
++  const set = (on) => {
++    remember({ minimizeToTray: Boolean(on) });
++    if (on) ensure();
++    else {
++      const win = getWindow();
++      if (win && !win.isDestroyed() && !win.isVisible()) show();   // never leave a hidden window without its icon
++      drop();
++    }
++    return enabled();
++  };
++  const noticeOnce = () => {
++    if (readState().trayNoticeShown) return false;
++    remember({ trayNoticeShown: true });
++    if (Notification && (!Notification.isSupported || Notification.isSupported())) {
++      const notice = new Notification({ title: NOTICE.title, body: NOTICE.body, icon: image, silent: true });
++      notice.on("click", () => show());
++      notice.show();
++    }
++    return true;
++  };
++
++  // the window's close: hidden while the setting is on and nothing is quitting
++  const attach = (win) => {
++    if (enabled()) ensure();
++    win.on("session-end", () => { app.isQuitting = true; });       // Windows is shutting down or signing out
++    win.on("close", (event) => {
++      if (app.isQuitting || !enabled()) return;
++      event.preventDefault();
++      ensure();
++      win.hide();
++      noticeOnce();
++    });
++  };
++  app.on("before-quit", () => { app.isQuitting = true; });
++  if (onUpdateQuit) onUpdateQuit(() => { app.isQuitting = true; });
++  app.on("will-quit", () => drop());
++
++  return { attach, show, enabled, set, get tray() { return tray; } };
++}
++
++module.exports = { createTray, trayOnClose, TOOLTIP, NOTICE };
 diff --git a/pyproject.toml b/pyproject.toml
 index a32b933..201d0aa 100644
 --- a/pyproject.toml
@@ -255,7 +503,7 @@ index a32b933..201d0aa 100644
  [project.urls]
  Homepage = "https://github.com/microsoft/FreeHand"
 diff --git a/src/freehand/cli.py b/src/freehand/cli.py
-index 5cb7527..988a96f 100644
+index 5cb7527..863651f 100644
 --- a/src/freehand/cli.py
 +++ b/src/freehand/cli.py
 @@ -15,7 +15,7 @@ from typing import Any
@@ -267,7 +515,16 @@ index 5cb7527..988a96f 100644
  
  PROMPT = Path(__file__).resolve().parent / "prompt.md"
  DIST = "freehand-ai"                 # the distribution name; the command and the package are called freehand
-@@ -984,12 +984,16 @@ def cmd_doctor(args: argparse.Namespace) -> int:
+@@ -902,6 +902,8 @@ def cmd_mcp(args: argparse.Namespace) -> int:
+ def cmd_web(args: argparse.Namespace) -> int:
+     """The interface in a browser window (or, with --json, for the desktop app that starts this)."""
+     from freehand import daemon, server
++    if (args.daemon or args.background) and not (sys.stdout and sys.stdout.isatty()):
++        oscompat.hide_own_console()                  # Windows: started by the desktop app; never seen (unofficial port)
+     if args.daemon:
+         return daemon.serve(Path.cwd())
+     if args.background:
+@@ -984,12 +986,16 @@ def cmd_doctor(args: argparse.Namespace) -> int:
      # 1. Git (needed for /undo snapshots and @file indexing)
      git_bin = shutil.which("git")
      if git_bin:
@@ -286,7 +543,7 @@ index 5cb7527..988a96f 100644
      row(bool(shell_bin), "shell", shell_bin or "neither bash nor sh found on PATH")
      # 3. Credentials & private file permissions
      cfg = session.new_config(Path.cwd(), interactive=True)
-@@ -1098,7 +1102,7 @@ def cmd_gc(args: argparse.Namespace) -> int:
+@@ -1098,7 +1104,7 @@ def cmd_gc(args: argparse.Namespace) -> int:
                      continue
              if not dry and shutil.which("git") and (repo / "HEAD").exists():
                  subprocess.run(["git", f"--git-dir={repo}", "gc", "--auto", "--quiet"],
@@ -295,7 +552,7 @@ index 5cb7527..988a96f 100644
      # 5. Rotated web.log.*
      for old_log in sorted(home.glob("web.log.*")):
          remove(old_log, old_log.name)
-@@ -1150,16 +1154,18 @@ def cmd_update(args: argparse.Namespace) -> int:
+@@ -1150,16 +1156,18 @@ def cmd_update(args: argparse.Namespace) -> int:
  
  def main(argv: list[str] | None = None) -> int:
      raw = sys.argv[1:] if argv is None else list(argv)
@@ -324,6 +581,55 @@ index 5cb7527..988a96f 100644
      parser = argparse.ArgumentParser(prog="freehand", description="An agent harness that leaves the decisions to the model. "
                                       "Run without a command for an interactive session in the current directory.")
      parser.add_argument("--version", action="version", version=f"freehand {__version__}")
+diff --git a/src/freehand/connections.py b/src/freehand/connections.py
+index 2301cf4..26a93ba 100644
+--- a/src/freehand/connections.py
++++ b/src/freehand/connections.py
+@@ -132,6 +132,21 @@ def service_preset(name: str, spec: dict) -> dict:
+             **({"signin": auth.google_problem() or ""} if spec.get("auth") == "google" else {})}
+ 
+ 
++def route(config: dict) -> tuple:
++    """Where a connection's requests really go and what signs them (unofficial Windows port). Two connections with
++    one route list the same models: an "auto" OpenAI connection without a key of its own is signed by the ChatGPT
++    sign-in (plan_signs), exactly like a "ChatGPT sign-in" connection."""
++    from freehand.runtime.agent import plan_signs
++    name, base, env, mode, gateway = identity(config)
++    if gateway:
++        return ("gateway", json.dumps(gateway, sort_keys=True))
++    if name == providers.COPILOT:
++        return (name, "copilot")
++    if plan_signs(config):
++        return (name, base, "chatgpt-sign-in")
++    return (name, base, mode, env)
++
++
+ def overview() -> dict:
+     data = materialize(session.read_settings())
+     presets = [service_preset(name, spec) for name, spec in session.SERVICES.items()]
+@@ -139,6 +154,22 @@ def overview() -> dict:
+               "default_model": session.DEFAULT_MODELS.get(p["config"].get("provider") or providers.RESPONSES),
+               "models": p.get("models") if isinstance(p.get("models"), list) else None}
+              for cid, p in data["connections"].items()]
++    # The model picker lists every other connection's models under its name; one that reaches the same service with
++    # the same credential as the active one (and keeps the same model list) would only repeat its list.
++    active = data["connections"].get(data["active_connection"]) or {}
++    try:
++        active_route = route(active.get("config") or {})
++    except Exception:                       # a provider this version does not know
++        active_route = None
++    for item in items:
++        if item["id"] == data["active_connection"] or active_route is None:
++            continue
++        try:
++            same = route(item["config"]) == active_route
++        except Exception:
++            same = False
++        if same and item["models"] == (active.get("models") if isinstance(active.get("models"), list) else None):
++            item["same_as"] = data["active_connection"]
+     presets[:0] = [
+         {"id": "custom", "name": "Custom compatible service", "config": {"provider": providers.CHAT,
+          "auth": "api_key"}},
 diff --git a/src/freehand/control.py b/src/freehand/control.py
 index c1a5961..ff59fd7 100644
 --- a/src/freehand/control.py
@@ -373,6 +679,212 @@ index 0034071..141b5af 100644
      os.chmod(path, 0o600)
  
      def watch() -> None:
+diff --git a/src/freehand/github.py b/src/freehand/github.py
+new file mode 100644
+index 0000000..54aede3
+--- /dev/null
++++ b/src/freehand/github.py
+@@ -0,0 +1,200 @@
++"""Settings -> GitHub: the GitHub CLI (gh) and Git for Windows, signing in with gh, and GitHub's MCP server
++(unofficial Windows port).
++
++Everything runs gh itself; Freehand never sees or keeps the GitHub password, and keeps no GitHub token: gh keeps its
++own (in the Windows Credential Manager on Windows), and GitHub's MCP server is given `${gh:token}`, which mcp.expand
++asks gh for each time the server is called. Every command starts hidden (no console window) and only when the
++person clicks for it; an installation asks first, in the page.
++"""
++from __future__ import annotations
++
++import os
++import re
++import shutil
++import subprocess
++from pathlib import Path
++from typing import Any
++
++from freehand import jobs, session
++from freehand.runtime import oscompat
++
++HOST = "github.com"
++MCP_NAME = "github"
++MCP_URL = "https://api.githubcopilot.com/mcp/"
++MCP_SPEC = {"url": MCP_URL, "headers": {"Authorization": "Bearer ${gh:token}"}, "managed": "github"}
++WINGET_GH = ["winget", "install", "--id", "GitHub.cli", "-e", "--source", "winget",
++             "--accept-source-agreements", "--accept-package-agreements", "--disable-interactivity"]
++WINGET_GIT = ["winget", "install", "--id", "Git.Git", "-e", "--source", "winget",
++              "--accept-source-agreements", "--accept-package-agreements", "--disable-interactivity"]
++DEVICE_URL = "https://github.com/login/device"
++_CODE = re.compile(r"one-time code:\s*([A-Z0-9]{4}-[A-Z0-9]{4})")
++
++
++def find_gh() -> str | None:
++    """gh on PATH, else where winget and the MSI put it (a fresh install is not on this process's PATH yet)."""
++    found = shutil.which("gh")
++    if found:
++        return found
++    if oscompat.WINDOWS:
++        for base in (os.environ.get("ProgramFiles"), os.environ.get("ProgramW6432"),
++                     os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs")):
++            if base and Path(base, "GitHub CLI", "gh.exe").is_file():
++                return str(Path(base, "GitHub CLI", "gh.exe"))
++        links = Path(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "WinGet", "Links", "gh.exe")
++        if os.environ.get("LOCALAPPDATA") and links.exists():
++            return str(links)
++    return None
++
++
++def _run(argv: list[str], timeout: float = 20) -> subprocess.CompletedProcess[str]:
++    return subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace",
++                          stdin=subprocess.DEVNULL, timeout=timeout, **oscompat.hidden())
++
++
++def _version(argv: list[str]) -> str:
++    try:
++        done = _run(argv, 10)
++    except (OSError, subprocess.TimeoutExpired):
++        return ""
++    return (done.stdout or done.stderr).strip().splitlines()[0] if (done.stdout or done.stderr).strip() else ""
++
++
++def account(gh: str | None = None) -> dict[str, Any]:
++    """Who gh is signed in as on github.com: {"signed_in", "user", "protocol", "detail"}."""
++    gh = gh or find_gh()
++    if not gh:
++        return {"signed_in": False, "user": "", "protocol": "", "detail": "The GitHub CLI is not installed."}
++    try:
++        done = _run([gh, "auth", "status", "--hostname", HOST], 20)
++    except (OSError, subprocess.TimeoutExpired) as exc:
++        return {"signed_in": False, "user": "", "protocol": "", "detail": str(exc)}
++    return parse_status(done.stdout + "\n" + done.stderr, done.returncode)
++
++
++def parse_status(text: str, code: int) -> dict[str, Any]:
++    """`gh auth status` in words: the active account, and the Git protocol gh set up."""
++    blocks = re.split(r"\n(?=\s*[✓X!]\s|\s*- Logged in|\s*✓)", text)
++    user, protocol, active_user = "", "", ""
++    for block in blocks:
++        m = re.search(r"Logged in to \S+ (?:account|as) (\S+)", block)
++        if not m:
++            continue
++        name = m.group(1).strip("()")
++        user = user or name
++        if re.search(r"Active account:\s*true", block):
++            active_user = name
++        p = re.search(r"Git operations protocol:\s*(\w+)", block)
++        if p and (not protocol or active_user == name):
++            protocol = p.group(1)
++    user = active_user or user
++    signed = bool(user) and code == 0
++    detail = "" if signed else (text.strip().splitlines() or ["Not signed in."])[-1][:300]
++    return {"signed_in": signed, "user": user if signed else "", "protocol": protocol if signed else "",
++            "detail": detail}
++
++
++def token() -> str:
++    """gh's token for github.com, asked for when GitHub's MCP server is called; never written anywhere."""
++    gh = find_gh()
++    if not gh:
++        return ""
++    try:
++        done = _run([gh, "auth", "token", "--hostname", HOST], 20)
++    except (OSError, subprocess.TimeoutExpired):
++        return ""
++    return done.stdout.strip() if done.returncode == 0 else ""
++
++
++def status() -> dict[str, Any]:
++    """What Settings -> GitHub shows."""
++    gh = find_gh()
++    try:
++        git_bash: str | None = oscompat.bash_path() if oscompat.WINDOWS else shutil.which("bash")
++    except oscompat.BashNotFound:
++        git_bash = None
++    git = shutil.which("git")
++    servers = session.read_settings().get("mcp_servers")
++    mcp_on = isinstance(servers, dict) and isinstance(servers.get(MCP_NAME), dict) \
++        and servers[MCP_NAME].get("url") == MCP_URL
++    login = jobs.running("github-login")
++    install = jobs.running("github-install")
++    return {"windows": oscompat.WINDOWS, "winget": bool(shutil.which("winget")),
++            "gh": {"path": gh, "version": _version([gh, "--version"]) if gh else ""},
++            "git": {"path": git, "version": _version([git, "--version"]) if git else "", "bash": git_bash},
++            "account": account(gh), "mcp": {"enabled": mcp_on, "name": MCP_NAME, "url": MCP_URL,
++                                             "taken": isinstance(servers, dict) and MCP_NAME in servers and not mcp_on},
++            "jobs": {"login": login.id if login else None, "install": install.id if install else None}}
++
++
++def install(what: str = "gh") -> jobs.Job:
++    """winget install of the GitHub CLI (or Git for Windows), hidden, its progress in the page."""
++    if not oscompat.WINDOWS:
++        raise ValueError("Installing with winget is for Windows. Install gh from https://cli.github.com/.")
++    if not shutil.which("winget"):
++        raise ValueError("winget (App Installer) was not found. Install gh from https://cli.github.com/ instead.")
++    if jobs.running("github-install"):
++        raise ValueError("An installation is already running.")
++    return jobs.run_command("github-install", WINGET_GIT if what == "git" else WINGET_GH, timeout=1200)
++
++
++def login() -> jobs.Job:
++    """`gh auth login --web`: the one-time code it prints goes to the page, which shows it and opens the browser."""
++    gh = find_gh()
++    if not gh:
++        raise ValueError("Install the GitHub CLI first.")
++    running = jobs.running("github-login")
++    if running:
++        return running
++
++    def seen(job: jobs.Job, line: str) -> None:
++        m = _CODE.search(line)
++        if m and not job.extra.get("code"):
++            job.extra.update({"code": m.group(1), "url": DEVICE_URL})
++            try:                                          # "Press Enter to open github.com in your browser..."
++                if job.proc and job.proc.stdin:
++                    job.proc.stdin.write(b"\n")
++                    job.proc.stdin.flush()
++            except OSError:
++                pass
++    return jobs.run_command("github-login", [gh, "auth", "login", "--hostname", HOST, "--web",
++                                             "--git-protocol", "https", "--skip-ssh-key"],
++                            env={"GH_NO_UPDATE_NOTIFIER": "1"}, on_line=seen, timeout=900)
++
++
++def logout(user: str = "") -> dict[str, Any]:
++    gh = find_gh()
++    if not gh:
++        raise ValueError("The GitHub CLI is not installed.")
++    argv = [gh, "auth", "logout", "--hostname", HOST] + (["--user", user] if user else [])
++    done = _run(argv, 30)
++    if done.returncode != 0:
++        raise ValueError((done.stderr or done.stdout).strip()[:500] or "gh auth logout failed.")
++    return account(gh)
++
++
++def setup_git() -> dict[str, Any]:
++    gh = find_gh()
++    if not gh:
++        raise ValueError("The GitHub CLI is not installed.")
++    done = _run([gh, "auth", "setup-git", "--hostname", HOST], 30)
++    if done.returncode != 0:
++        raise ValueError((done.stderr or done.stdout).strip()[:500] or "gh auth setup-git failed.")
++    return {"ok": True, "detail": "Git now asks gh for GitHub credentials (git credential helper)."}
++
++
++def set_mcp(enabled: bool) -> dict[str, Any]:
++    """Add or remove GitHub's MCP server. Its token is `${gh:token}`: resolved from gh when it is called."""
++    with session._settings_lock():
++        settings = session.read_settings()
++        servers = settings.get("mcp_servers") if isinstance(settings.get("mcp_servers"), dict) else {}
++        servers = dict(servers)
++        current = servers.get(MCP_NAME)
++        if enabled:
++            if isinstance(current, dict) and current.get("url") != MCP_URL:
++                raise ValueError(f"There is another MCP server named {MCP_NAME}; remove it first.")
++            servers[MCP_NAME] = dict(MCP_SPEC)
++        elif isinstance(current, dict) and current.get("url") == MCP_URL:
++            servers.pop(MCP_NAME)
++        settings["mcp_servers"] = servers
++        session.write_settings(settings)
++    return {"enabled": enabled}
 diff --git a/src/freehand/hooks.py b/src/freehand/hooks.py
 index 21e069a..138e862 100644
 --- a/src/freehand/hooks.py
@@ -505,6 +1017,172 @@ index c79d28b..6068ae0 100644
          except OSError:
              pass
      proc.wait()
+diff --git a/src/freehand/jobs.py b/src/freehand/jobs.py
+new file mode 100644
+index 0000000..b328388
+--- /dev/null
++++ b/src/freehand/jobs.py
+@@ -0,0 +1,160 @@
++"""Background jobs the settings page starts and then watches: an installation, a sign-in that waits for the
++browser, a test connection to a new MCP server (unofficial Windows port).
++
++A job is a command (or a Python function) that runs in a thread of the server; the page asks for its lines and its
++state until it ends. Commands start hidden (oscompat.hidden): no console window opens for them on Windows, and their
++output is shown in the page instead. Nothing here starts a job by itself: each one is asked for by a person's click.
++"""
++from __future__ import annotations
++
++import os
++import subprocess
++import threading
++import time
++import uuid
++from collections import deque
++from typing import Any, Callable
++
++from freehand.runtime import oscompat
++
++KEEP_S = 1800.0                         # a finished job is forgotten after this long
++_jobs: dict[str, "Job"] = {}
++_lock = threading.Lock()
++
++
++class Job:
++    def __init__(self, kind: str) -> None:
++        self.id = uuid.uuid4().hex[:12]
++        self.kind = kind
++        self.lines: deque[str] = deque(maxlen=400)
++        self.state = "running"          # running | done | failed | cancelled
++        self.result: Any = None
++        self.error = ""
++        self.extra: dict[str, Any] = {}  # what the page shows besides the lines (a one-time code, an address)
++        self.started = time.time()
++        self.ended: float | None = None
++        self.proc: subprocess.Popen[bytes] | None = None
++        self.stdin_text: str | None = None
++
++    def say(self, line: str) -> None:
++        self.lines.append(line.rstrip()[:2000])
++
++    def finish(self, ok: bool, error: str = "", result: Any = None) -> None:
++        if self.state == "running":
++            self.state = "done" if ok else "failed"
++        self.error = error
++        if result is not None:
++            self.result = result
++        self.ended = time.time()
++
++    def view(self) -> dict[str, Any]:
++        return {"id": self.id, "kind": self.kind, "state": self.state, "lines": list(self.lines),
++                "error": self.error, "result": self.result, **self.extra}
++
++    def cancel(self) -> None:
++        if self.state != "running":
++            return
++        self.state = "cancelled"
++        if self.proc and self.proc.poll() is None:
++            try:
++                oscompat.kill_group(self.proc.pid)
++            except (OSError, ProcessLookupError):
++                pass
++
++
++def _forget_old() -> None:
++    now = time.time()
++    for key, job in list(_jobs.items()):
++        if job.ended and now - job.ended > KEEP_S:
++            _jobs.pop(key, None)
++
++
++def get(job_id: str) -> Job | None:
++    with _lock:
++        return _jobs.get(job_id)
++
++
++def running(kind: str) -> Job | None:
++    with _lock:
++        return next((j for j in _jobs.values() if j.kind == kind and j.state == "running"), None)
++
++
++def run_command(kind: str, argv: list[str], *, env: dict[str, str] | None = None, stdin: str | None = None,
++                on_line: Callable[[Job, str], None] | None = None,
++                on_end: Callable[[Job, int], None] | None = None, timeout: float = 1800.0) -> Job:
++    """Start *argv* hidden; its output (stdout and stderr together) becomes the job's lines."""
++    job = Job(kind)
++    with _lock:
++        _forget_old()
++        _jobs[job.id] = job
++    job.say("> " + " ".join(argv))
++
++    def work() -> None:
++        try:
++            job.proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
++                                        stderr=subprocess.STDOUT, env={**os.environ, **(env or {})},
++                                        **oscompat.new_group_kwargs())
++        except OSError as exc:
++            job.finish(False, f"could not start {argv[0]}: {exc.strerror or exc}")
++            return
++        assert job.proc.stdout is not None and job.proc.stdin is not None
++        if stdin is not None:
++            try:
++                job.proc.stdin.write(stdin.encode())
++                job.proc.stdin.flush()
++            except OSError:
++                pass
++        timer = threading.Timer(timeout, job.cancel)
++        timer.daemon = True
++        timer.start()
++        buf = b""
++        while True:
++            chunk = job.proc.stdout.read1(4096) if hasattr(job.proc.stdout, "read1") else job.proc.stdout.read(1)
++            if not chunk:
++                break
++            buf += chunk
++            # winget redraws its progress with carriage returns: each redraw is a line here
++            while True:
++                cut = min((i for i in (buf.find(b"\n"), buf.find(b"\r")) if i >= 0), default=-1)
++                if cut < 0:
++                    break
++                line, buf = buf[:cut], buf[cut + 1:]
++                text = line.decode("utf-8", "replace").strip()
++                if text:
++                    job.say(text)
++                    if on_line:
++                        on_line(job, text)
++        if buf.strip():
++            job.say(buf.decode("utf-8", "replace").strip())
++            if on_line:
++                on_line(job, buf.decode("utf-8", "replace").strip())
++        code = job.proc.wait()
++        timer.cancel()
++        for stream in (job.proc.stdin, job.proc.stdout):
++            try:
++                stream.close()
++            except OSError:
++                pass
++        if on_end:
++            on_end(job, code)
++        job.finish(code == 0, "" if code == 0 else f"{os.path.basename(argv[0])} ended with exit status {code}")
++
++    threading.Thread(target=work, name=f"freehand-job-{kind}", daemon=True).start()
++    return job
++
++
++def run_function(kind: str, fn: Callable[[Job], Any]) -> Job:
++    """Run *fn(job)* in a thread; what it returns is the job's result, what it raises its error."""
++    job = Job(kind)
++    with _lock:
++        _forget_old()
++        _jobs[job.id] = job
++
++    def work() -> None:
++        try:
++            job.finish(True, result=fn(job))
++        except Exception as exc:  # noqa: BLE001 - the page shows it
++            job.finish(False, str(exc) or exc.__class__.__name__)
++
++    threading.Thread(target=work, name=f"freehand-job-{kind}", daemon=True).start()
++    return job
 diff --git a/src/freehand/limits.py b/src/freehand/limits.py
 index 722efe3..d346fa3 100644
 --- a/src/freehand/limits.py
@@ -563,7 +1241,7 @@ index 722efe3..d346fa3 100644
      timer.start()
      try:
 diff --git a/src/freehand/mcp.py b/src/freehand/mcp.py
-index 9a28837..72cbd9b 100644
+index 9a28837..8e32bd3 100644
 --- a/src/freehand/mcp.py
 +++ b/src/freehand/mcp.py
 @@ -24,6 +24,7 @@ import json
@@ -574,7 +1252,14 @@ index 9a28837..72cbd9b 100644
  import socket
  import subprocess
  import sys
-@@ -37,7 +38,7 @@ from pathlib import Path
+@@ -31,13 +32,14 @@ import tempfile
+ import threading
+ import time
+ import urllib.error
++import urllib.parse
+ import urllib.request
+ from collections import deque
+ from pathlib import Path
  from typing import Any
  
  from freehand import __version__
@@ -583,10 +1268,53 @@ index 9a28837..72cbd9b 100644
  
  PROTOCOL = "2025-06-18"
  TIMEOUT_S = 120.0
-@@ -73,9 +74,11 @@ class Stdio:
+@@ -50,8 +52,38 @@ class McpError(Exception):
+ 
+ 
+ def expand(value: Any) -> str:
+-    """`${NAME}` from the environment; a name that is not set becomes nothing."""
+-    return re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", lambda m: os.environ.get(m.group(1), ""), str(value))
++    """`${NAME}` from the environment; a name that is not set becomes nothing. Two more forms are resolved when
++    the server is started or called, so that no secret has to be in config.json (unofficial Windows port):
++    `${secret:NAME}` from Freehand's secret store (secretstore: the Windows Credential Manager on Windows) and
++    `${gh:token}`, the GitHub CLI's token (`gh auth token`)."""
++    return expand_secrets(re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", lambda m: os.environ.get(m.group(1), ""),
++                                 str(value)))
++
++
++_SECRET_REF = re.compile(r"\$\{(secret:([A-Za-z_][A-Za-z0-9_]{0,63})|gh:token)\}")
++
++
++def expand_secrets(value: Any) -> str:
++    """Only the `${secret:NAME}` and `${gh:token}` forms of expand(); used for a command's arguments, where
++    `${NAME}` has always been passed on as written."""
++    text = str(value)
++    if "${" not in text:
++        return text
++
++    def one(m: re.Match[str]) -> str:
++        if m.group(1) == "gh:token":
++            from freehand import github
++            token = github.token()
++            if not token:
++                raise McpError("this server signs in with the GitHub CLI, which is not signed in: "
++                               "Settings -> GitHub -> Sign in (or `gh auth login`)")
++            return token
++        from freehand import secretstore
++        found = secretstore.get_secret(m.group(2))
++        if found is None:
++            raise McpError(f"the secret {m.group(2)} is not saved: add the server again in Settings -> MCP servers")
++        return found
++    return _SECRET_REF.sub(one, text)
+ 
+ 
+ def servers(settings: dict[str, Any]) -> dict[str, dict[str, Any]]:
+@@ -72,10 +104,12 @@ class Stdio:
+ 
      def __init__(self, spec: dict[str, Any]) -> None:
          env = {**os.environ, **{str(k): expand(v) for k, v in (spec.get("env") or {}).items()}}
-         argv = [str(spec["command"]), *map(str, spec.get("args") or [])]
+-        argv = [str(spec["command"]), *map(str, spec.get("args") or [])]
++        argv = [str(spec["command"]), *map(expand_secrets, spec.get("args") or [])]
 +        if oscompat.WINDOWS:                     # CreateProcess does not look for npx.cmd when given "npx"
 +            argv[0] = shutil.which(argv[0], path=env.get("PATH")) or argv[0]
          try:
@@ -596,7 +1324,120 @@ index 9a28837..72cbd9b 100644
          except OSError as exc:
              raise McpError(f"could not start `{' '.join(argv)}` ({exc.strerror or exc})") from None
          self.inbox: queue.Queue[Any] = queue.Queue()
-@@ -382,7 +385,7 @@ class PersistentClient:
+@@ -202,19 +236,109 @@ class Http:
+         pass
+ 
+ 
++class Sse:
++    """A server on the older HTTP+SSE transport (spec "transport": "sse", unofficial Windows port): a GET opens an
++    event stream whose first "endpoint" event names where messages are POSTed; the answers come on the stream."""
++
++    def __init__(self, spec: dict[str, Any]) -> None:
++        self.url = str(spec["url"])
++        self.headers = {str(k): expand(v) for k, v in (spec.get("headers") or {}).items()}
++        self.version: str | None = None
++        self.timeout = TIMEOUT_S
++        self.inbox: queue.Queue[Any] = queue.Queue()
++        self.endpoint: str | None = None
++        self.ready = threading.Event()
++        self.failed = ""
++        self.stream: Any = None
++        threading.Thread(target=self._listen, daemon=True).start()
++
++    def _listen(self) -> None:
++        req = urllib.request.Request(self.url, headers={"Accept": "text/event-stream",
++                                                        "User-Agent": f"freehand/{__version__}", **self.headers})
++        try:
++            self.stream = urllib.request.urlopen(req, timeout=self.timeout)
++            event, data = "message", []
++            for raw in self.stream:
++                line = raw.decode("utf-8", "replace").rstrip("\r\n")
++                if line.startswith("event:"):
++                    event = line[6:].strip()
++                elif line.startswith("data:"):
++                    data.append(line[5:].lstrip())
++                elif not line:
++                    if data:
++                        text = "\n".join(data)
++                        if event == "endpoint":
++                            self.endpoint = urllib.parse.urljoin(self.url, text.strip())
++                            self.ready.set()
++                        else:
++                            try:
++                                parsed = json.loads(text)
++                                for m in parsed if isinstance(parsed, list) else [parsed]:
++                                    if isinstance(m, dict):
++                                        self.inbox.put(m)
++                            except ValueError:
++                                pass
++                    event, data = "message", []
++        except urllib.error.HTTPError as exc:
++            self.failed = f"the server answered HTTP {exc.code}"
++        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
++            self.failed = f"could not reach {self.url} ({getattr(exc, 'reason', exc)})"
++        finally:
++            try:
++                if self.stream is not None:
++                    self.stream.close()
++            except (OSError, AttributeError):
++                pass
++            self.ready.set()
++            self.inbox.put(None)
++
++    def send(self, message: dict[str, Any]) -> None:
++        if not self.ready.wait(self.timeout) or not self.endpoint:
++            raise McpError(self.failed or "the server's event stream named no endpoint for messages")
++        headers = {"Content-Type": "application/json", "User-Agent": f"freehand/{__version__}", **self.headers}
++        req = urllib.request.Request(self.endpoint, data=json.dumps(message).encode("utf-8"), headers=headers,
++                                     method="POST")
++        try:
++            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
++                resp.read()
++        except urllib.error.HTTPError as exc:
++            raise McpError(f"the server answered HTTP {exc.code}") from None
++        except (urllib.error.URLError, TimeoutError, OSError) as exc:
++            raise McpError(f"could not reach {self.endpoint} ({getattr(exc, 'reason', exc)})") from None
++
++    def receive(self, timeout: float) -> dict[str, Any]:
++        try:
++            message = self.inbox.get(timeout=timeout)
++        except queue.Empty:
++            raise McpError(f"no answer from the server in {timeout:g} seconds") from None
++        if message is None:
++            raise McpError(self.failed or "the server closed its event stream")
++        return message
++
++    def close(self) -> None:
++        # the stream is being read by _listen: shut its socket down so that read ends; _listen then closes it
++        sock = getattr(getattr(getattr(self.stream, "fp", None), "raw", None), "_sock", None)
++        try:
++            if sock is not None:
++                sock.shutdown(socket.SHUT_RDWR)
++        except OSError:
++            pass
++
++
+ # ---- client ------------------------------------------------------------------------------------------------------- #
+ class Client:
+     def __init__(self, name: str, spec: dict[str, Any], timeout: float = TIMEOUT_S) -> None:
+         self.name, self.timeout, self.n = name, timeout, 0
+-        self.transport: Any = Http(spec) if spec.get("url") else Stdio(spec)
+-        if isinstance(self.transport, Http):
++        self.transport: Any = ((Sse(spec) if spec.get("transport") == "sse" else Http(spec)) if spec.get("url")
++                               else Stdio(spec))
++        if isinstance(self.transport, (Http, Sse)):
+             self.transport.timeout = timeout
+ 
+     def __enter__(self) -> "Client":
+         try:
+             hello = self.request("initialize", {"protocolVersion": PROTOCOL, "capabilities": {},
+                                                 "clientInfo": {"name": "freehand", "version": __version__}})
+-            if isinstance(self.transport, Http):
++            if isinstance(self.transport, (Http, Sse)):
+                 self.transport.version = str(hello.get("protocolVersion") or PROTOCOL)
+             self.transport.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+         except BaseException:
+@@ -382,7 +506,7 @@ class PersistentClient:
                  self.sock.unlink(missing_ok=True)
          subprocess.Popen([sys.executable, "-m", "freehand", "mcp", "_daemon", self.name],
                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -605,6 +1446,576 @@ index 9a28837..72cbd9b 100644
          deadline = time.time() + min(15.0, self.timeout)
          while time.time() < deadline:
              if self.sock.exists():
+diff --git a/src/freehand/mcp_install.py b/src/freehand/mcp_install.py
+new file mode 100644
+index 0000000..3ee31d1
+--- /dev/null
++++ b/src/freehand/mcp_install.py
+@@ -0,0 +1,564 @@
++"""Settings -> MCP servers -> Add from registry / repo (unofficial Windows port).
++
++Finds a server in the official MCP Registry (registry.modelcontextprotocol.io, its v0 API, which gives each server's
++server.json) or from a GitHub repository, and turns one of the ways it is offered into an entry of "mcp_servers":
++
++- an npm package, started with `npx -y <package>@<version>`;
++- a PyPI package, started with `uvx <package>==<version>`;
++- an OCI image, started with `docker run -i --rm <image>`;
++- a remote server, reached at its address over streamable HTTP or the older HTTP+SSE transport.
++
++Nothing runs from here without the person's confirmation in the page, which first shows the exact command (or
++address), where the server comes from, and every value it needs with what it is for. Values marked secret go to the
++secret store (secretstore: the Windows Credential Manager on Windows) and config.json only names them
++(`${secret:NAME}`). A repository the registry does not know is read for a hint (package.json's bin, pyproject's
++scripts, a command in its README): that is a guess, and the page says so.
++"""
++from __future__ import annotations
++
++import json
++import os
++import re
++import shutil
++import time
++import urllib.error
++import urllib.parse
++import urllib.request
++from typing import Any
++
++from freehand import __version__, jobs, secretstore, session
++from freehand.runtime import oscompat
++
++REGISTRY = (os.environ.get("FREEHAND_MCP_REGISTRY") or "https://registry.modelcontextprotocol.io").rstrip("/")
++NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
++_REPO = re.compile(r"^(?:https?://)?(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?(?:/.*)?$")
++_VAR = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
++# what each kind of package needs on this machine, and the winget package that provides it
++PREREQS = {"npx": ("Node.js", "OpenJS.NodeJS.LTS", "https://nodejs.org/"),
++           "uvx": ("uv", "astral-sh.uv", "https://docs.astral.sh/uv/"),
++           "docker": ("Docker Desktop", "Docker.DockerDesktop", "https://www.docker.com/products/docker-desktop/")}
++_cache: dict[str, dict[str, Any]] = {}          # server key -> server.json, from the last search or lookup
++
++
++class InstallError(ValueError):
++    pass
++
++
++# ---- the registry -------------------------------------------------------------------------------------------------- #
++def _get(url: str, timeout: float = 20, limit: int = 4_000_000) -> bytes:
++    req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": f"freehand/{__version__}"})
++    try:
++        with urllib.request.urlopen(req, timeout=timeout) as resp:
++            data = resp.read(limit + 1)
++    except urllib.error.HTTPError as exc:
++        raise InstallError(f"{urllib.parse.urlsplit(url).netloc} answered HTTP {exc.code}") from None
++    except (urllib.error.URLError, TimeoutError, OSError) as exc:
++        raise InstallError(f"could not reach {urllib.parse.urlsplit(url).netloc} "
++                           f"({getattr(exc, 'reason', exc)})") from None
++    if len(data) > limit:
++        raise InstallError("the answer was too large")
++    return data
++
++
++def _key(server: dict[str, Any]) -> str:
++    return f"{server.get('name')}@{server.get('version') or ''}"
++
++
++def summary(server: dict[str, Any], guessed: bool = False) -> dict[str, Any]:
++    packages = [p for p in server.get("packages") or [] if isinstance(p, dict)]
++    remotes = [r for r in server.get("remotes") or [] if isinstance(r, dict)]
++    repo = server.get("repository") if isinstance(server.get("repository"), dict) else {}
++    return {"key": _key(server), "name": str(server.get("name") or ""), "title": str(server.get("title") or ""),
++            "description": str(server.get("description") or "")[:600], "version": str(server.get("version") or ""),
++            "repository": str(repo.get("url") or ""), "website": str(server.get("websiteUrl") or ""),
++            "kinds": sorted({str(p.get("registryType")) for p in packages} | ({"remote"} if remotes else set())),
++            "guessed": guessed}
++
++
++def _servers_of(payload: Any) -> list[dict[str, Any]]:
++    """The servers of a v0 list answer: {"servers": [{"server": {...}, "_meta": {...}}]} (or, as older registry
++    versions answered, the server objects themselves)."""
++    items = payload.get("servers") if isinstance(payload, dict) else None
++    out = []
++    for item in items or []:
++        if isinstance(item, dict):
++            server = item.get("server") if isinstance(item.get("server"), dict) else item
++            if server.get("name"):
++                out.append(server)
++    return out
++
++
++def search(query: str, limit: int = 30) -> list[dict[str, Any]]:
++    query = (query or "").strip()
++    if not query or len(query) > 200:
++        raise InstallError("Type a few words, a server name, or a GitHub repository URL.")
++    if _REPO.match(query):
++        return from_repo(query)
++    params = urllib.parse.urlencode({"search": query, "limit": max(1, min(limit, 100)), "version": "latest"})
++    found = _servers_of(json.loads(_get(f"{REGISTRY}/v0/servers?{params}")))
++    for server in found:
++        _cache[_key(server)] = server
++    return [summary(s) for s in found]
++
++
++def _norm_repo(url: str) -> str:
++    m = _REPO.match((url or "").strip())
++    return f"{m.group(1)}/{m.group(2)}".lower() if m else ""
++
++
++def from_repo(url: str) -> list[dict[str, Any]]:
++    """A GitHub repository: the registry's servers built from it, else a guess from the repository's own files."""
++    m = _REPO.match(url.strip())
++    if not m:
++        raise InstallError("That is not a GitHub repository URL (https://github.com/<owner>/<repo>).")
++    owner, repo = m.group(1), m.group(2)
++    wanted = f"{owner}/{repo}".lower()
++    matches: list[dict[str, Any]] = []
++    for query in dict.fromkeys([repo, f"io.github.{owner}/{repo}"]):
++        try:
++            params = urllib.parse.urlencode({"search": query, "limit": 100, "version": "latest"})
++            for server in _servers_of(json.loads(_get(f"{REGISTRY}/v0/servers?{params}"))):
++                repo_url = (server.get("repository") or {}).get("url") if isinstance(server.get("repository"), dict) else ""
++                if _norm_repo(str(repo_url or "")) == wanted and _key(server) not in {_key(s) for s in matches}:
++                    matches.append(server)
++        except InstallError:
++            continue
++    if matches:
++        for server in matches:
++            _cache[_key(server)] = server
++        return [summary(s) for s in matches]
++    guess = guess_from_repo(owner, repo)
++    _cache[_key(guess)] = guess
++    return [summary(guess, guessed=True)]
++
++
++def _raw(owner: str, repo: str, path: str) -> str | None:
++    try:
++        return _get(f"https://raw.githubusercontent.com/{owner}/{repo}/HEAD/{path}", 15, 1_000_000).decode(
++            "utf-8", "replace")
++    except InstallError:
++        return None
++
++
++def _published(url: str) -> bool:
++    try:
++        _get(url, 10, 20_000_000)
++        return True
++    except InstallError:
++        return False
++
++
++def guess_from_repo(owner: str, repo: str, fetch: Any = None, published: Any = None) -> dict[str, Any]:
++    """A server.json made up from a repository the registry does not know. *fetch* and *published* are for tests."""
++    fetch = fetch or (lambda path: _raw(owner, repo, path))
++    published = published or _published
++    packages: list[dict[str, Any]] = []
++    notes: list[str] = []
++    pkg_text = fetch("package.json")
++    if pkg_text:
++        try:
++            pkg = json.loads(pkg_text)
++        except ValueError:
++            pkg = {}
++        name = pkg.get("name") if isinstance(pkg.get("name"), str) else ""
++        if pkg.get("bin"):
++            if name and not pkg.get("private") and published(f"https://registry.npmjs.org/{urllib.parse.quote(name, safe='@')}"):
++                packages.append({"registryType": "npm", "identifier": name, "transport": {"type": "stdio"}})
++                notes.append(f"package.json names {name}, published on npm")
++            else:
++                packages.append({"registryType": "npm", "identifier": f"github:{owner}/{repo}",
++                                 "transport": {"type": "stdio"}})
++                notes.append("package.json has a bin: npx runs it from the repository")
++    py_text = fetch("pyproject.toml")
++    if py_text:
++        try:
++            import tomllib
++            project = tomllib.loads(py_text).get("project") or {}
++        except (ValueError, ImportError):
++            project = {}
++        scripts = project.get("scripts") if isinstance(project.get("scripts"), dict) else {}
++        name = project.get("name") if isinstance(project.get("name"), str) else ""
++        if scripts:
++            script = next(iter(scripts))
++            if name and published(f"https://pypi.org/pypi/{urllib.parse.quote(name)}/json"):
++                packages.append({"registryType": "pypi", "identifier": name, "transport": {"type": "stdio"},
++                                 **({"runtimeArguments": [{"type": "named", "name": "--from", "value": name}],
++                                     "identifier": script} if script != name else {})})
++                notes.append(f"pyproject.toml names {name}, published on PyPI")
++            else:
++                packages.append({"registryType": "pypi", "identifier": script, "transport": {"type": "stdio"},
++                                 "runtimeArguments": [{"type": "named", "name": "--from",
++                                                       "value": f"git+https://github.com/{owner}/{repo}"}]})
++                notes.append(f"pyproject.toml has the script {script}: uvx runs it from the repository")
++    if not packages:
++        readme = fetch("README.md") or ""
++        for pattern, kind in ((r"\bnpx\s+(?:-y\s+)?(@?[A-Za-z0-9][\w./@-]*)", "npm"),
++                              (r"\buvx\s+([A-Za-z0-9][\w.\-]*)", "pypi"),
++                              (r"\bdocker\s+run\b[^\n`\"]*?\s((?:[\w.-]+/)+[\w.-]+(?::[\w.-]+)?)\s*(?:$|[`\"\n])", "oci")):
++            hit = re.search(pattern, readme, re.M)
++            if hit:
++                packages.append({"registryType": kind, "identifier": hit.group(1), "transport": {"type": "stdio"}})
++                notes.append(f"the README shows `{hit.group(0).strip()[:120]}`")
++                break
++    return {"name": f"github.com/{owner}/{repo}", "title": repo, "version": "",
++            "description": "Not in the MCP Registry. Guessed from the repository: " + ("; ".join(notes) or
++                                                                                         "nothing to go on"),
++            "repository": {"url": f"https://github.com/{owner}/{repo}", "source": "github"},
++            "packages": packages, "guessed": True}
++
++
++def server_for(key: str) -> dict[str, Any]:
++    server = _cache.get(key)
++    if server is None:
++        name = key.rsplit("@", 1)[0]
++        found = [s for s in _servers_of(json.loads(_get(
++            f"{REGISTRY}/v0/servers?{urllib.parse.urlencode({'search': name, 'version': 'latest'})}")))
++            if s.get("name") == name]
++        if not found:
++            raise InstallError("That server is no longer in the registry; search again.")
++        server = _cache[key] = found[0]
++    return server
++
++
++# ---- from server.json to a command ---------------------------------------------------------------------------------- #
++def _input(key: str, name: str, spec: dict[str, Any], where: str, fallback_required: bool = False) -> dict[str, Any]:
++    choices = spec.get("choices") if isinstance(spec.get("choices"), list) else []
++    return {"key": key, "name": name, "where": where, "description": str(spec.get("description") or "")[:500],
++            "required": bool(spec.get("isRequired", fallback_required)), "secret": bool(spec.get("isSecret")),
++            "default": str(spec.get("default") or spec.get("value") or "") if not spec.get("isSecret") else "",
++            "choices": [str(c) for c in choices][:50], "hint": str(spec.get("valueHint") or spec.get("format") or "")}
++
++
++def _arguments(items: Any, prefix: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
++    """Each argument as a template piece, and the inputs it needs: (pieces, inputs)."""
++    pieces, inputs = [], []
++    for i, arg in enumerate(items if isinstance(items, list) else []):
++        if not isinstance(arg, dict):
++            continue
++        kind = arg.get("type") or "positional"
++        value = arg.get("value")
++        variables = arg.get("variables") if isinstance(arg.get("variables"), dict) else {}
++        piece: dict[str, Any] = {"type": kind, "name": str(arg.get("name") or ""), "value": None, "vars": []}
++        if isinstance(value, str):
++            piece["value"] = value
++            for var in _VAR.findall(value):
++                spec = variables.get(var) if isinstance(variables.get(var), dict) else {}
++                key = f"{prefix}{i}.{var}"
++                piece["vars"].append((var, key))
++                inputs.append(_input(key, var, {**spec, "description": spec.get("description") or arg.get("description")},
++                                     "arg", False))
++        else:
++            key = f"{prefix}{i}"
++            piece["vars"].append((None, key))
++            inputs.append(_input(key, str(arg.get("valueHint") or arg.get("name") or f"argument {i + 1}"), arg,
++                                 "arg", bool(arg.get("isRequired"))))
++        pieces.append(piece)
++    return pieces, inputs
++
++
++def plans(server: dict[str, Any]) -> list[dict[str, Any]]:
++    """The ways *server* can be added: one per package and per remote, each with the values it needs."""
++    out = []
++    for i, pkg in enumerate(server.get("packages") or []):
++        if not isinstance(pkg, dict):
++            continue
++        kind = str(pkg.get("registryType") or "")
++        transport = (pkg.get("transport") or {}).get("type") if isinstance(pkg.get("transport"), dict) else "stdio"
++        runtime = {"npm": "npx", "pypi": "uvx", "oci": "docker"}.get(kind)
++        why = "" if runtime else f"{kind or 'this'} packages cannot be started by Freehand"
++        if runtime and transport not in (None, "stdio"):
++            why = f"this package serves over {transport} on a local port; Freehand starts stdio servers"
++        rt_pieces, rt_inputs = _arguments(pkg.get("runtimeArguments"), f"p{i}.rt")
++        pk_pieces, pk_inputs = _arguments(pkg.get("packageArguments"), f"p{i}.pa")
++        env_inputs = [_input(f"p{i}.env.{e['name']}", str(e["name"]), e, "env")
++                      for e in pkg.get("environmentVariables") or [] if isinstance(e, dict) and e.get("name")]
++        ident = str(pkg.get("identifier") or "")
++        version = str(pkg.get("version") or "")
++        label = {"npm": "npm", "pypi": "PyPI", "oci": "Docker image"}.get(kind, kind) + f": {ident}" + \
++            (f" {version}" if version else "")
++        out.append({"id": f"p{i}", "kind": kind, "label": label, "supported": not why, "why": why,
++                    "runtime": runtime, "transport": "stdio", "identifier": ident, "version": version,
++                    "inputs": rt_inputs + pk_inputs + env_inputs,
++                    "_t": {"rt": rt_pieces, "pa": pk_pieces, "env": [e["name"] for e in env_inputs]}})
++    for i, remote in enumerate(server.get("remotes") or []):
++        if not isinstance(remote, dict) or not isinstance(remote.get("url"), str):
++            continue
++        kind = str(remote.get("type") or "streamable-http")
++        why = "" if kind in ("streamable-http", "sse") else f"Freehand does not speak the {kind} transport"
++        variables = remote.get("variables") if isinstance(remote.get("variables"), dict) else {}
++        inputs = [_input(f"r{i}.url.{v}", v, variables.get(v) or {}, "url", True) for v in _VAR.findall(remote["url"])]
++        headers = []
++        for h in remote.get("headers") or []:
++            if not isinstance(h, dict) or not h.get("name"):
++                continue
++            value = h.get("value")
++            hvars = h.get("variables") if isinstance(h.get("variables"), dict) else {}
++            if isinstance(value, str) and _VAR.search(value):
++                keys = [(v, f"r{i}.h.{h['name']}.{v}") for v in _VAR.findall(value)]
++                inputs += [_input(k, v, {**(hvars.get(v) or {}), "isSecret": (hvars.get(v) or {}).get("isSecret",
++                           h.get("isSecret")), "description": (hvars.get(v) or {}).get("description")
++                           or h.get("description")}, "header") for v, k in keys]
++                headers.append({"name": h["name"], "value": value, "vars": keys})
++            elif isinstance(value, str):
++                headers.append({"name": h["name"], "value": value, "vars": []})
++            else:
++                key = f"r{i}.h.{h['name']}"
++                inputs.append(_input(key, str(h["name"]), h, "header"))
++                headers.append({"name": h["name"], "value": None, "vars": [(None, key)]})
++        github = urllib.parse.urlsplit(remote["url"]).hostname == "api.githubcopilot.com"
++        out.append({"id": f"r{i}", "kind": "remote", "label": f"Remote ({kind}): {remote['url']}",
++                    "supported": not why, "why": why, "runtime": None, "transport": kind, "url": remote["url"],
++                    "inputs": inputs, "gh_token": github,
++                    "_t": {"url": remote["url"], "headers": headers}})
++    return out
++
++
++def public(plan: dict[str, Any]) -> dict[str, Any]:
++    return {k: v for k, v in plan.items() if not k.startswith("_")}
++
++
++def secret_name(server_name: str, input_name: str) -> str:
++    raw = re.sub(r"[^A-Za-z0-9]+", "_", f"MCP_{server_name}_{input_name}").strip("_").upper()
++    return raw[:64] if re.match(r"[A-Z_]", raw) else ("_" + raw)[:64]
++
++
++def build(server_name: str, plan: dict[str, Any], values: dict[str, Any]) -> tuple[dict[str, Any], dict[str, str],
++                                                                                    list[str]]:
++    """(the mcp_servers entry, the secrets to store, the command or address as the page shows it).
++    Secrets are `${secret:NAME}` in the entry and in what is shown; their values only go to the secret store."""
++    if not NAME.fullmatch(server_name or ""):
++        raise InstallError("A server's name is letters, digits, `_`, `.` and `-` (up to 64).")
++    if not plan.get("supported"):
++        raise InstallError(plan.get("why") or "This way of adding the server is not supported.")
++    by_key = {i["key"]: i for i in plan["inputs"]}
++    secrets: dict[str, str] = {}
++
++    def value_of(key: str) -> str | None:
++        spec = by_key[key]
++        raw = values.get(key)
++        text = raw.strip() if isinstance(raw, str) else ""
++        if spec.get("gh") or text == "${gh:token}":
++            return "${gh:token}"
++        if not text:
++            text = spec.get("default") or ""
++        if not text:
++            if spec["required"]:
++                raise InstallError(f"{spec['name']} is needed: {spec['description'] or 'see the server documentation'}")
++            return None
++        if any(ord(c) < 32 for c in text) or len(text) > 4000:
++            raise InstallError(f"{spec['name']} must be a single line.")
++        if spec["choices"] and text not in spec["choices"]:
++            raise InstallError(f"{spec['name']} is one of: {', '.join(spec['choices'])}")
++        if spec["secret"]:
++            name = secret_name(server_name, spec["name"])
++            secrets[name] = text
++            return "${secret:" + name + "}"
++        return text
++
++    def fill(template: str | None, vars_: list) -> str | None:
++        if template is None:                       # the whole value is one input
++            return value_of(vars_[0][1])
++        out = template
++        for var, key in vars_:
++            got = value_of(key)
++            if got is None:
++                return None                        # an optional value left empty: the piece is left out
++            out = out.replace("{" + var + "}", got)
++        return out
++
++    if plan["kind"] == "remote":
++        t = plan["_t"]
++        url = t["url"]
++        for var in _VAR.findall(url):
++            got = value_of(f"{plan['id']}.url.{var}")
++            url = url.replace("{" + var + "}", got or "")
++        if not url.startswith(("https://", "http://")):
++            raise InstallError("A remote server's address must be http(s).")
++        headers = {}
++        for h in t["headers"]:
++            got = fill(h["value"], h["vars"])
++            if got is not None:
++                headers[h["name"]] = got
++        spec: dict[str, Any] = {"url": url, **({"headers": headers} if headers else {}),
++                                **({"transport": "sse"} if plan["transport"] == "sse" else {})}
++        shown = [url] + [f"{k}: {v}" for k, v in headers.items()]
++        return spec, secrets, shown
++
++    def pieces(items: list[dict[str, Any]]) -> list[str]:
++        argv: list[str] = []
++        for p in items:
++            got = fill(p["value"], p["vars"]) if (p["value"] is not None or p["vars"]) else None
++            if p["type"] == "named":
++                if p["value"] is None and not p["vars"]:
++                    argv.append(p["name"])
++                elif got is not None:
++                    argv += [p["name"], got]
++            elif got is not None:
++                argv.append(got)
++        return argv
++
++    t = plan["_t"]
++    runtime_args = pieces(t["rt"])
++    package_args = pieces(t["pa"])
++    env = {}
++    for name in t["env"]:
++        got = value_of(f"{plan['id']}.env.{name}")
++        if got is not None:
++            env[name] = got
++    ident, version = plan["identifier"], plan["version"]
++    if plan["kind"] == "npm":
++        target = f"{ident}@{version}" if version and not ident.startswith("github:") else ident
++        argv = ["npx", *(runtime_args or ["-y"]), target, *package_args]
++    elif plan["kind"] == "pypi":
++        target = f"{ident}=={version}" if version and "--from" not in runtime_args else ident
++        argv = ["uvx", *runtime_args, target, *package_args]
++    else:                                          # oci
++        image = ident if (":" in ident.rsplit("/", 1)[-1] or "@" in ident or not version) else f"{ident}:{version}"
++        base = [] if "-i" in runtime_args or "--interactive" in runtime_args else ["-i"]
++        base += [] if "--rm" in runtime_args else ["--rm"]
++        env_flags = [x for name in env for x in ("-e", name)]   # docker takes each value from Freehand's env
++        argv = ["docker", "run", *base, *runtime_args, *env_flags, image, *package_args]
++    spec = {"command": argv[0], "args": argv[1:], **({"env": env} if env else {})}
++    shown = [" ".join(_quote(a) for a in argv)] + [f"{k}={v}" for k, v in env.items()]
++    return spec, secrets, shown
++
++
++def _quote(arg: str) -> str:
++    return arg if arg and re.fullmatch(r"[\w@%+=:,./${}\-]+", arg) else '"' + arg.replace('"', '\\"') + '"'
++
++
++# ---- what this machine needs -------------------------------------------------------------------------------------- #
++def refresh_path() -> None:
++    """After a winget install: this process's PATH picks up what the installer added (Windows keeps it in the
++    registry; a running process only sees the PATH it started with)."""
++    if not oscompat.WINDOWS:
++        return
++    try:
++        import winreg  # type: ignore[import-not-found]
++    except ImportError:
++        return
++    parts: list[str] = []
++    for hive, key in ((winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
++                      (winreg.HKEY_CURRENT_USER, "Environment")):
++        try:
++            with winreg.OpenKey(hive, key) as k:
++                value, _ = winreg.QueryValueEx(k, "Path")
++                parts += os.path.expandvars(str(value)).split(os.pathsep)
++        except OSError:
++            continue
++    current = os.environ.get("PATH", "").split(os.pathsep)
++    os.environ["PATH"] = os.pathsep.join(dict.fromkeys([p for p in current + parts if p]))
++
++
++def prerequisites(plan: dict[str, Any]) -> list[dict[str, Any]]:
++    runtime = plan.get("runtime")
++    if not runtime:
++        return []
++    name, winget_id, url = PREREQS[runtime]
++    found = shutil.which(runtime)
++    return [{"tool": runtime, "name": name, "found": found or "", "winget": winget_id, "url": url,
++             "can_install": oscompat.WINDOWS and bool(shutil.which("winget"))}]
++
++
++def install_prerequisite(tool: str) -> jobs.Job:
++    if tool not in PREREQS:
++        raise InstallError("Unknown tool.")
++    if not (oscompat.WINDOWS and shutil.which("winget")):
++        raise InstallError(f"Install {PREREQS[tool][0]} from {PREREQS[tool][2]}.")
++    if jobs.running(f"prereq-{tool}"):
++        raise InstallError("That installation is already running.")
++    return jobs.run_command(f"prereq-{tool}", ["winget", "install", "--id", PREREQS[tool][1], "-e", "--source",
++                                               "winget", "--accept-source-agreements", "--accept-package-agreements",
++                                               "--disable-interactivity"],
++                            on_end=lambda job, code: refresh_path(), timeout=1800)
++
++
++# ---- the page's steps ---------------------------------------------------------------------------------------------- #
++def plan_for(key: str, plan_id: str) -> dict[str, Any]:
++    server = server_for(key)
++    found = next((p for p in plans(server) if p["id"] == plan_id), None)
++    if not found:
++        raise InstallError("That way of adding the server was not found.")
++    return found
++
++
++def default_name(server: dict[str, Any]) -> str:
++    base = str(server.get("name") or "server").rsplit("/", 1)[-1]
++    base = re.sub(r"[^A-Za-z0-9_.-]+", "-", base).strip("-.") or "server"
++    return re.sub(r"(-mcp-server|-mcp|_mcp|mcp-server-|mcp-)", "", base, flags=re.I).strip("-") or base
++
++
++def details(key: str) -> dict[str, Any]:
++    server = server_for(key)
++    found = plans(server)
++    return {"server": summary(server, bool(server.get("guessed"))), "name": default_name(server),
++            "plans": [{**public(p), "prerequisites": prerequisites(p)} for p in found],
++            "secrets_at": secretstore.where()}
++
++
++def preview(key: str, plan_id: str, name: str, values: dict[str, Any]) -> dict[str, Any]:
++    plan = plan_for(key, plan_id)
++    spec, secrets, shown = build(name, plan, values)
++    taken = name in (session.read_settings().get("mcp_servers") or {})
++    return {"shown": shown, "spec": spec, "secrets": sorted(secrets), "secrets_at": secretstore.where(),
++            "taken": taken, "prerequisites": prerequisites(plan)}
++
++
++def install(key: str, plan_id: str, name: str, values: dict[str, Any], replace: bool = False) -> jobs.Job:
++    plan = plan_for(key, plan_id)
++    spec, secrets, shown = build(name, plan, values)
++    missing = [p for p in prerequisites(plan) if not p["found"]]
++    if missing:
++        raise InstallError(f"{missing[0]['name']} is needed first ({missing[0]['tool']} was not found).")
++    servers = session.read_settings().get("mcp_servers")
++    if isinstance(servers, dict) and name in servers and not replace:
++        raise InstallError(f"There is a server named {name} already.")
++    server = server_for(key)
++    spec["source"] = {"registry" if not server.get("guessed") else "repository": str(server.get("name")),
++                      **({"version": str(server.get("version"))} if server.get("version") else {})}
++
++    def work(job: jobs.Job) -> dict[str, Any]:
++        for secret, value in secrets.items():
++            secretstore.set_secret(secret, value)
++            job.say(f"Saved {secret} in {secretstore.where()}")
++        with session._settings_lock():
++            settings = session.read_settings()
++            current = dict(settings.get("mcp_servers") or {})
++            current[name] = spec
++            settings["mcp_servers"] = current
++            session.write_settings(settings)
++        job.say(f"Added {name}: {shown[0]}")
++        return test(job, name, spec)
++    return jobs.run_function("mcp-install", work)
++
++
++def test(job: jobs.Job, name: str, spec: dict[str, Any], timeout: float = 180) -> dict[str, Any]:
++    """Connect, list the tools: the first start of an npx or uvx server downloads it, hence the long wait."""
++    from freehand import mcp
++    job.say("Connecting and listing its tools (a first start may download the server)…")
++    started = time.time()
++    try:
++        with mcp.Client(name, spec, timeout=timeout) as client:
++            tools = client.tools()
++    except mcp.McpError as exc:
++        job.say(f"The test failed: {exc}")
++        return {"ok": False, "name": name, "error": str(exc)[:2000]}
++    job.say(f"It answered in {time.time() - started:.1f} s with {len(tools)} tools.")
++    return {"ok": True, "name": name, "tools": [str(t.get("name")) for t in tools][:200]}
++
++
++def remove(name: str) -> None:
++    """Remove a server and the secrets it was given here."""
++    with session._settings_lock():
++        settings = session.read_settings()
++        current = dict(settings.get("mcp_servers") or {})
++        spec = current.pop(name, None)
++        settings["mcp_servers"] = current
++        session.write_settings(settings)
++    if isinstance(spec, dict):
++        text = json.dumps(spec)
++        for secret in set(re.findall(r"\$\{secret:([A-Za-z_][A-Za-z0-9_]{0,63})\}", text)):
++            try:
++                secretstore.delete_secret(secret)
++            except secretstore.SecretError:
++                pass
 diff --git a/src/freehand/runtime/agent.py b/src/freehand/runtime/agent.py
 index ec5587c..ddc1bcd 100755
 --- a/src/freehand/runtime/agent.py
@@ -749,10 +2160,10 @@ index 99470bf..79d4671 100644
          self.process = proc
 diff --git a/src/freehand/runtime/oscompat.py b/src/freehand/runtime/oscompat.py
 new file mode 100644
-index 0000000..884f068
+index 0000000..7d2fcb6
 --- /dev/null
 +++ b/src/freehand/runtime/oscompat.py
-@@ -0,0 +1,271 @@
+@@ -0,0 +1,289 @@
 +"""What differs between Windows and POSIX systems, in one place (unofficial Windows port).
 +
 +On macOS and Linux every function here does exactly what the code did before it was written: start a command in a
@@ -905,6 +2316,24 @@ index 0000000..884f068
 +    return out
 +
 +
++def hide_own_console() -> bool:
++    """Windows: hide this process's console window, if it has a visible one. For the background server and the
++    command that starts it for the desktop app, which are started without one (CREATE_NO_WINDOW, DETACHED_PROCESS):
++    should a console host or default terminal show one anyway, it goes at once. True when a window was hidden.
++    Nothing on macOS and Linux."""
++    if not WINDOWS:
++        return False
++    try:
++        import ctypes
++        window = ctypes.windll.kernel32.GetConsoleWindow()         # type: ignore[attr-defined]
++        if window and ctypes.windll.user32.IsWindowVisible(window):  # type: ignore[attr-defined]
++            ctypes.windll.user32.ShowWindow(window, _SW_HIDE)        # type: ignore[attr-defined]
++            return True
++    except (AttributeError, OSError):
++        pass
++    return False
++
++
 +def new_group_kwargs() -> dict[str, Any]:
 +    """Popen arguments that put a command in a group of its own, so that it and what it starts can be stopped
 +    together: a new session on POSIX; a new process group without a console window on Windows (see hidden())."""
@@ -1024,8 +2453,195 @@ index 0000000..884f068
 +        return fcntl
 +    except ImportError:
 +        return WinFcntl if WINDOWS else None
+diff --git a/src/freehand/secretstore.py b/src/freehand/secretstore.py
+new file mode 100644
+index 0000000..9cf54db
+--- /dev/null
++++ b/src/freehand/secretstore.py
+@@ -0,0 +1,181 @@
++"""Secrets that MCP servers need (API keys, tokens), kept out of config.json (unofficial Windows port).
++
++config.json refers to a secret as `${secret:NAME}` in a server's env, headers or arguments; it is read from here only
++when the server is started or called (mcp.expand). Where secrets are kept:
++
++- Windows: the Windows Credential Manager (a generic credential named "Freehand/NAME" for this Windows account,
++  encrypted by Windows with the account's logon secret), through advapi32's CredWrite/CredRead.
++- macOS and Linux (and FREEHAND_SECRET_STORE=file): ~/.freehand/secrets.json, readable by this account only (0600),
++  like auth.json.
++"""
++from __future__ import annotations
++
++import json
++import os
++import re
++import sys
++from pathlib import Path
++from typing import Any
++
++from freehand.runtime import auth
++
++NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
++PREFIX = "Freehand/"
++MAX_BYTES = 2560                         # CRED_MAX_CREDENTIAL_BLOB_SIZE
++
++
++class SecretError(ValueError):
++    pass
++
++
++def _windows() -> bool:
++    return sys.platform == "win32" and os.environ.get("FREEHAND_SECRET_STORE") != "file"
++
++
++def where() -> str:
++    """Where secrets are kept, in words for the settings page."""
++    if _windows():
++        return "Windows Credential Manager"
++    return str(_file())
++
++
++def _check(name: str) -> None:
++    if not NAME.fullmatch(name or ""):
++        raise SecretError("A secret's name is letters, digits and _, starting with a letter or _.")
++
++
++# ---- Windows Credential Manager ----------------------------------------------------------------------------------- #
++def _advapi() -> Any:
++    import ctypes
++    from ctypes import wintypes
++
++    class CREDENTIAL(ctypes.Structure):
++        _fields_ = [("Flags", wintypes.DWORD), ("Type", wintypes.DWORD), ("TargetName", wintypes.LPWSTR),
++                    ("Comment", wintypes.LPWSTR), ("LastWritten", wintypes.FILETIME),
++                    ("CredentialBlobSize", wintypes.DWORD), ("CredentialBlob", ctypes.POINTER(ctypes.c_ubyte)),
++                    ("Persist", wintypes.DWORD), ("AttributeCount", wintypes.DWORD),
++                    ("Attributes", ctypes.c_void_p), ("TargetAlias", wintypes.LPWSTR),
++                    ("UserName", wintypes.LPWSTR)]
++    lib = ctypes.WinDLL("advapi32", use_last_error=True)
++    lib.CredWriteW.argtypes = [ctypes.POINTER(CREDENTIAL), wintypes.DWORD]
++    lib.CredWriteW.restype = wintypes.BOOL
++    lib.CredReadW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
++                              ctypes.POINTER(ctypes.POINTER(CREDENTIAL))]
++    lib.CredReadW.restype = wintypes.BOOL
++    lib.CredDeleteW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD]
++    lib.CredDeleteW.restype = wintypes.BOOL
++    lib.CredEnumerateW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
++                                   ctypes.POINTER(ctypes.POINTER(ctypes.POINTER(CREDENTIAL)))]
++    lib.CredEnumerateW.restype = wintypes.BOOL
++    lib.CredFree.argtypes = [ctypes.c_void_p]
++    lib.CredFree.restype = None
++    return ctypes, wintypes, lib, CREDENTIAL
++
++
++_GENERIC, _PERSIST_LOCAL_MACHINE, _NOT_FOUND = 1, 2, 1168
++
++
++def _win_set(name: str, value: str) -> None:
++    ctypes, wintypes, lib, CREDENTIAL = _advapi()
++    blob = value.encode("utf-8")
++    buf = (ctypes.c_ubyte * len(blob)).from_buffer_copy(blob) if blob else (ctypes.c_ubyte * 1)()
++    cred = CREDENTIAL()
++    cred.Type = _GENERIC
++    cred.TargetName = PREFIX + name
++    cred.Comment = "Freehand MCP server secret"
++    cred.CredentialBlobSize = len(blob)
++    cred.CredentialBlob = ctypes.cast(buf, ctypes.POINTER(ctypes.c_ubyte))
++    cred.Persist = _PERSIST_LOCAL_MACHINE
++    cred.UserName = "freehand"
++    if not lib.CredWriteW(ctypes.byref(cred), 0):
++        raise SecretError(f"Windows Credential Manager refused the secret (error {ctypes.get_last_error()}).")
++
++
++def _win_get(name: str) -> str | None:
++    ctypes, wintypes, lib, CREDENTIAL = _advapi()
++    found = ctypes.POINTER(CREDENTIAL)()
++    if not lib.CredReadW(PREFIX + name, _GENERIC, 0, ctypes.byref(found)):
++        if ctypes.get_last_error() == _NOT_FOUND:
++            return None
++        raise SecretError(f"Windows Credential Manager could not read {name} (error {ctypes.get_last_error()}).")
++    try:
++        size = found.contents.CredentialBlobSize
++        return bytes(found.contents.CredentialBlob[:size]).decode("utf-8") if size else ""
++    finally:
++        lib.CredFree(found)
++
++
++def _win_delete(name: str) -> None:
++    ctypes, wintypes, lib, CREDENTIAL = _advapi()
++    if not lib.CredDeleteW(PREFIX + name, _GENERIC, 0) and ctypes.get_last_error() != _NOT_FOUND:
++        raise SecretError(f"Windows Credential Manager could not remove {name} (error {ctypes.get_last_error()}).")
++
++
++def _win_names() -> list[str]:
++    ctypes, wintypes, lib, CREDENTIAL = _advapi()
++    count = wintypes.DWORD()
++    items = ctypes.POINTER(ctypes.POINTER(CREDENTIAL))()
++    if not lib.CredEnumerateW(PREFIX + "*", 0, ctypes.byref(count), ctypes.byref(items)):
++        return []
++    try:
++        return sorted(items[i].contents.TargetName[len(PREFIX):] for i in range(count.value))
++    finally:
++        lib.CredFree(items)
++
++
++# ---- a file of this account's own --------------------------------------------------------------------------------- #
++def _file() -> Path:
++    return auth.home() / "secrets.json"
++
++
++def _read() -> dict[str, str]:
++    try:
++        data = json.loads(_file().read_text(encoding="utf-8"))
++        return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
++    except (FileNotFoundError, ValueError):
++        return {}
++
++
++def _write(data: dict[str, str]) -> None:
++    path = _file()
++    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
++    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
++    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
++    with os.fdopen(fd, "w", encoding="utf-8") as f:
++        json.dump(data, f, indent=1)
++    os.replace(tmp, path)
++    os.chmod(path, 0o600)
++
++
++# ---- the interface ------------------------------------------------------------------------------------------------- #
++def set_secret(name: str, value: str) -> None:
++    _check(name)
++    if not isinstance(value, str) or len(value.encode("utf-8")) > MAX_BYTES:
++        raise SecretError(f"A secret is text of at most {MAX_BYTES} bytes.")
++    if _windows():
++        _win_set(name, value)
++    else:
++        data = _read()
++        data[name] = value
++        _write(data)
++
++
++def get_secret(name: str) -> str | None:
++    _check(name)
++    if _windows():
++        return _win_get(name)
++    return _read().get(name)
++
++
++def delete_secret(name: str) -> None:
++    _check(name)
++    if _windows():
++        _win_delete(name)
++    else:
++        data = _read()
++        if data.pop(name, None) is not None:
++            _write(data)
++
++
++def names() -> list[str]:
++    return _win_names() if _windows() else sorted(_read())
 diff --git a/src/freehand/server.py b/src/freehand/server.py
-index 6b29af5..a7b65fe 100644
+index 6b29af5..8d92df7 100644
 --- a/src/freehand/server.py
 +++ b/src/freehand/server.py
 @@ -38,6 +38,7 @@ from freehand import __version__, connections, export, mcp, modelicons, session,
@@ -1056,6 +2672,16 @@ index 6b29af5..a7b65fe 100644
              names = [n for n in out.stdout.split("\0") if n] if out.returncode == 0 else None
          except (OSError, subprocess.TimeoutExpired):
              names = None
+@@ -1121,7 +1124,8 @@ class Handler(BaseHTTPRequestHandler):
+             name, raw = str(data.get("name") or ""), session.read_settings().get("mcp_servers")
+             raw = raw if isinstance(raw, dict) else {}
+             if data.get("remove"):
+-                session.save_setting("mcp_servers", {k: v for k, v in raw.items() if k != name})
++                from freehand import mcp_install            # also its secrets in the secret store (Windows port)
++                mcp_install.remove(name)
+                 return hub.settings(hub.location(data))
+             if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name):
+                 raise ApiError(400, "A server's name is letters, digits, `_`, `.` and `-`.")
 diff --git a/src/freehand/session.py b/src/freehand/session.py
 index fc0cb96..ddd29c6 100644
 --- a/src/freehand/session.py
@@ -1115,6 +2741,281 @@ index fc0cb96..ddd29c6 100644
               f"date: {time.strftime('%Y-%m-%d')}"]
      root = git_root(cwd)
      if root:
+diff --git a/src/freehand/skill_install.py b/src/freehand/skill_install.py
+new file mode 100644
+index 0000000..bfde82b
+--- /dev/null
++++ b/src/freehand/skill_install.py
+@@ -0,0 +1,269 @@
++"""Settings -> Skills -> Install: skills from a GitHub repository, a folder of one (…/tree/<branch>/<path>), or a
++.zip on this computer (unofficial Windows port).
++
++Every folder with a SKILL.md is a skill. Its front matter must name it and say what it is for: a name of lowercase
++letters, digits, `-` and `_` (at most 40, starting with a letter or digit) and a description of at most 500
++characters. The page shows what was found before anything is written; installing copies the whole folder (its
++references and scripts too) to <Freehand home>/skills/<name> (%USERPROFILE%\\.freehand\\skills on Windows, or
++FREEHAND_HOME). An archive entry that would land outside its folder, or that is a link, is refused.
++"""
++from __future__ import annotations
++
++import io
++import os
++import re
++import shutil
++import stat
++import tempfile
++import time
++import urllib.error
++import urllib.parse
++import urllib.request
++import uuid
++import zipfile
++from pathlib import Path, PurePosixPath
++from typing import Any
++
++from freehand import __version__, session
++from freehand.runtime import auth
++
++SKILL_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}")
++MAX_ZIP = 40_000_000                    # what is downloaded or uploaded
++MAX_UNPACKED = 200_000_000
++MAX_FILES = 5000
++MAX_SKILL = 50_000_000                  # one skill's folder
++KEEP_S = 900.0                          # a preview is kept this long for its install
++_GITHUB = re.compile(r"^https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?"
++                     r"(?:/(tree|blob)/(.+?))?/?$")
++_previews: dict[str, tuple[float, bytes, dict[str, Any]]] = {}
++
++
++class SkillError(ValueError):
++    pass
++
++
++def root() -> Path:
++    return auth.home() / "skills"
++
++
++# ---- getting the archive ------------------------------------------------------------------------------------------- #
++def _download(url: str) -> bytes | None:
++    req = urllib.request.Request(url, headers={"User-Agent": f"freehand/{__version__}"})
++    try:
++        with urllib.request.urlopen(req, timeout=60) as resp:
++            data = resp.read(MAX_ZIP + 1)
++    except urllib.error.HTTPError as exc:
++        if exc.code == 404:
++            return None
++        raise SkillError(f"GitHub answered HTTP {exc.code} for {url}") from None
++    except (urllib.error.URLError, TimeoutError, OSError) as exc:
++        raise SkillError(f"could not reach GitHub ({getattr(exc, 'reason', exc)})") from None
++    if len(data) > MAX_ZIP:
++        raise SkillError(f"the repository's archive is larger than {MAX_ZIP // 1_000_000} MB")
++    return data
++
++
++def parse_github(url: str) -> tuple[str, str, list[tuple[str, str]]]:
++    """(owner, repo, [(ref, path inside the repository), …]): every way to read a tree/ or blob/ URL, since a branch
++    name can hold slashes. Without a tree/ part: the default branch (HEAD), the whole repository."""
++    m = _GITHUB.match(url.strip())
++    if not m:
++        raise SkillError("Give a GitHub URL: https://github.com/<owner>/<repo>, or …/tree/<branch>/<folder>.")
++    owner, repo, kind, rest = m.groups()
++    if not rest:
++        return owner, repo, [("HEAD", "")]
++    parts = [urllib.parse.unquote(p) for p in rest.split("/") if p]
++    if kind == "blob" and parts and parts[-1].lower() == "skill.md":
++        parts = parts[:-1]
++    if any(p in ("..", ".") for p in parts):
++        raise SkillError("That path is not allowed.")
++    return owner, repo, [("/".join(parts[:i]), "/".join(parts[i:])) for i in range(1, len(parts) + 1)]
++
++
++def fetch_github(url: str, download: Any = None) -> tuple[bytes, str, str]:
++    """(the archive, the folder inside it to look in, where it came from). *download* is for tests."""
++    download = download or _download
++    owner, repo, ways = parse_github(url)
++    for ref, sub in ways:
++        quoted = urllib.parse.quote(ref, safe="")
++        data = download(f"https://codeload.github.com/{owner}/{repo}/zip/{quoted}" if ref != "HEAD"
++                        else f"https://github.com/{owner}/{repo}/archive/HEAD.zip")
++        if data is not None:
++            return data, sub, f"https://github.com/{owner}/{repo}" + (f"/tree/{ref}/{sub}".rstrip("/")
++                                                                       if ref != "HEAD" else "")
++    raise SkillError("GitHub has no such repository, branch or folder (or it is private).")
++
++
++# ---- reading it ---------------------------------------------------------------------------------------------------- #
++def _safe_parts(name: str) -> tuple[str, ...]:
++    """An archive entry's path, or SkillError when it could land anywhere but inside the folder it is unpacked in."""
++    if "\\" in name or name.startswith("/") or re.match(r"^[A-Za-z]:", name) or "\x00" in name:
++        raise SkillError(f"The archive has an unsafe path: {name[:200]}")
++    parts = tuple(p for p in PurePosixPath(name).parts if p not in ("", "."))
++    if any(p == ".." for p in parts):
++        raise SkillError(f"The archive has an unsafe path: {name[:200]}")
++    for p in parts:
++        if p.endswith((" ", ".")) or re.fullmatch(r"(?i)(con|prn|aux|nul|com\d|lpt\d)(\..*)?", p) or \
++                any(c in p for c in '<>:"|?*'):
++            raise SkillError(f"The archive has a name Windows cannot use: {name[:200]}")
++    return parts
++
++
++def _is_link(info: zipfile.ZipInfo) -> bool:
++    return stat.S_ISLNK(info.external_attr >> 16)
++
++
++def scan(data: bytes, subpath: str = "", github: bool = False) -> list[dict[str, Any]]:
++    """The skills in an archive (under *subpath*, a folder of the repository): one per outermost folder that has a
++    SKILL.md, each with its name, description, files, size and anything wrong with it. *github*: an archive of a
++    repository from GitHub, whose one top folder is left out of the paths."""
++    try:
++        archive = zipfile.ZipFile(io.BytesIO(data))
++    except zipfile.BadZipFile:
++        raise SkillError("That is not a .zip archive.") from None
++    infos = archive.infolist()
++    if len(infos) > MAX_FILES:
++        raise SkillError(f"The archive has more than {MAX_FILES} files.")
++    if sum(i.file_size for i in infos) > MAX_UNPACKED:
++        raise SkillError(f"The archive unpacks to more than {MAX_UNPACKED // 1_000_000} MB.")
++    entries = []
++    for info in infos:
++        parts = _safe_parts(info.filename)
++        if _is_link(info):
++            raise SkillError(f"The archive has a link, which is not installed: {info.filename[:200]}")
++        if parts:
++            entries.append((parts, info))
++    # GitHub's archives hold one folder, <repo>-<ref>, with the repository's own paths below it
++    strip = 1 if github else 0
++    want = tuple(p for p in PurePosixPath(subpath or "").parts if p not in ("", "."))
++    skills_at = [parts[:-1] for parts, info in entries
++                 if not info.is_dir() and parts[-1] == "SKILL.md" and len(parts) > strip
++                 and parts[strip:-1][:len(want)] == want]
++    skills_at = sorted(set(skills_at), key=len)
++    outermost: list[tuple[str, ...]] = []
++    for folder in skills_at:                        # a skill's own folders (examples of skills) stay part of it
++        if not any(folder[:len(o)] == o for o in outermost):
++            outermost.append(folder)
++    found = []
++    for folder in outermost:
++        files = [(p, i) for p, i in entries if p[:len(folder)] == folder and not i.is_dir()]
++        text = archive.read("/".join(folder + ("SKILL.md",))).decode("utf-8", "replace")
++        meta = session.front_matter(text[:8000])
++        name = (meta.get("name") or "").strip()
++        description = " ".join((meta.get("description") or "").split())
++        problems = []
++        if not text.lstrip().startswith("---"):
++            problems.append("SKILL.md does not open with front matter (--- name/description ---)")
++        if not name:
++            problems.append("the front matter has no name")
++        elif not SKILL_NAME.fullmatch(name):
++            problems.append("the name must be lowercase letters, digits, - or _ (at most 40, starting with a letter "
++                            "or digit)")
++        if not description:
++            problems.append("the front matter has no description")
++        elif len(description) > 500:
++            problems.append(f"the description is {len(description)} characters; at most 500")
++        size = sum(i.file_size for _, i in files)
++        if size > MAX_SKILL:
++            problems.append(f"the folder is larger than {MAX_SKILL // 1_000_000} MB")
++        exists = bool(name) and (root() / name).exists()
++        found.append({"folder": "/".join(folder[strip:]) or ".", "name": name, "description": description[:600],
++                      "files": ["/".join(p[len(folder):]) for p, _ in files][:200], "count": len(files),
++                      "bytes": size, "problems": problems, "exists": exists, "_folder": folder})
++    return found
++
++
++def _public(skill: dict[str, Any]) -> dict[str, Any]:
++    return {k: v for k, v in skill.items() if not k.startswith("_")}
++
++
++def preview(source: str, data: bytes | None = None, download: Any = None) -> dict[str, Any]:
++    """Read a GitHub URL (or an uploaded archive, *data*) and say what would be installed. The archive is kept
++    for KEEP_S under the returned id, for install()."""
++    now = time.time()
++    for key, (when, _, _) in list(_previews.items()):
++        if now - when > KEEP_S:
++            _previews.pop(key, None)
++    if data is not None:
++        if len(data) > MAX_ZIP:
++            raise SkillError(f"Archives are limited to {MAX_ZIP // 1_000_000} MB.")
++        sub, origin, github = "", source or "a .zip file", False
++    else:
++        data, sub, origin = fetch_github(source, download)
++        github = True
++    found = scan(data, sub, github)
++    if not found:
++        raise SkillError("No SKILL.md was found there.")
++    key = uuid.uuid4().hex
++    _previews[key] = (now, data, {"skills": found, "origin": origin})
++    return {"id": key, "origin": origin, "skills": [_public(s) for s in found], "root": str(root())}
++
++
++def install(preview_id: str, names: list[str], replace: bool = False) -> dict[str, Any]:
++    """Unpack the chosen skills of a preview into the skills folder, each folder whole."""
++    held = _previews.get(preview_id)
++    if not held:
++        raise SkillError("This preview has expired; read the source again.")
++    _, data, held_info = held
++    chosen = [s for s in held_info["skills"] if s["name"] in set(names)]
++    if not chosen:
++        raise SkillError("Choose a skill to install.")
++    bad = [s for s in chosen if s["problems"]]
++    if bad:
++        raise SkillError(f"{bad[0]['name'] or bad[0]['folder']} cannot be installed: {bad[0]['problems'][0]}.")
++    target_root = root()
++    target_root.mkdir(parents=True, exist_ok=True)
++    archive = zipfile.ZipFile(io.BytesIO(data))
++    done = []
++    for skill in chosen:
++        target = target_root / skill["name"]
++        if target.is_symlink():
++            raise SkillError(f"{target} is a link; remove it yourself first.")
++        if target.exists() and not replace:
++            raise SkillError(f"A skill named {skill['name']} is installed already. Confirm replacing it.")
++        folder = skill["_folder"]
++        staging = Path(tempfile.mkdtemp(prefix=f".{skill['name']}.", dir=target_root))
++        try:
++            base = staging.resolve()
++            for info in archive.infolist():
++                parts = _safe_parts(info.filename)
++                if parts[:len(folder)] != folder or _is_link(info):
++                    continue
++                rel = parts[len(folder):]
++                if not rel:
++                    continue
++                dest = staging.joinpath(*rel)
++                if not str(dest.resolve()).startswith(str(base) + os.sep):
++                    raise SkillError(f"The archive has an unsafe path: {info.filename[:200]}")
++                if info.is_dir():
++                    dest.mkdir(parents=True, exist_ok=True)
++                    continue
++                dest.parent.mkdir(parents=True, exist_ok=True)
++                with archive.open(info) as src, open(dest, "wb") as out:
++                    shutil.copyfileobj(src, out)
++            if target.exists():
++                old = target_root / f".{skill['name']}.old-{uuid.uuid4().hex[:6]}"
++                os.replace(target, old)
++                shutil.rmtree(old, ignore_errors=True)
++            os.replace(staging, target)
++        finally:
++            if staging.exists():
++                shutil.rmtree(staging, ignore_errors=True)
++        done.append({"name": skill["name"], "path": str(target)})
++    return {"installed": done, "origin": held_info["origin"]}
++
++
++def remove(name: str) -> None:
++    """Remove a skill of the person's own: its whole folder, not only SKILL.md."""
++    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,80}", name):
++        raise SkillError("Use letters, numbers, dots, underscores or dashes for the skill name.")
++    base = root().resolve()
++    path = root() / name
++    if path.is_symlink():
++        path.unlink()                                  # a linked skill: the link goes, what it points at stays
++        return
++    if not path.exists():
++        raise SkillError("That skill was not found.")
++    if path.resolve().parent != base:
++        raise SkillError("Invalid skill folder.")
++    shutil.rmtree(path)
 diff --git a/src/freehand/snapshots.py b/src/freehand/snapshots.py
 index 5acbb0b..1f059fc 100644
 --- a/src/freehand/snapshots.py
@@ -1361,8 +3262,429 @@ index 92ecb82..4cf2806 100644
              if self.log is not None:              # the editor may have left the alternate screen
                  sys.stdout.write("\x1b[?1049h")
                  sys.stdout.flush()
+diff --git a/src/freehand/web/app.css b/src/freehand/web/app.css
+index bf10539..ce53793 100644
+--- a/src/freehand/web/app.css
++++ b/src/freehand/web/app.css
+@@ -61,6 +61,13 @@ stroke='%239b9ba4' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='ro
+ select { -webkit-appearance: none; appearance: none; cursor: pointer; background-repeat: no-repeat;
+          background-position: right 9px center; background-size: 12px 12px; background-image: var(--chevron); }
+ select:focus-visible { outline: none; border-color: var(--muted); box-shadow: var(--ring); }
++/* A select's list of options is drawn by the system on Windows and Linux: given a see-through background (--fill),
++   Chromium paints the list white while the options keep the page's text colour, light grey in the dark theme. The
++   list gets the theme's own opaque colours, and color-scheme for its scroll bar (unofficial Windows port). */
++select { color-scheme: inherit; }
++select option, select optgroup { background-color: var(--raised); color: var(--ink); }
++select option:disabled { color: var(--muted); }
++select option:checked { background-color: var(--accent); color: #ffffff; }
+ [hidden] { display: none !important; }
+ html, body { height: 100%; margin: 0; }
+ body { background: var(--bg); color: var(--ink); font: 14px/1.55 var(--sans); -webkit-font-smoothing: antialiased; }
+diff --git a/src/freehand/web/app.js b/src/freehand/web/app.js
+index 51e7732..985a29a 100644
+--- a/src/freehand/web/app.js
++++ b/src/freehand/web/app.js
+@@ -4637,7 +4637,9 @@ function pickModelAndEffort() {
+       if (!current()) return;
+       // Every overview item is a real connection (Settings' "Your connections" lists them all, the legacy
+       // "current" profile included); only the active one is already the default list above.
+-      const others = (overview.items || []).filter((item) => item.id !== overview.active);
++      // (same_as: one reaching the same service with the same credential, as an OpenAI connection without a key
++      // does through the ChatGPT sign-in: its group would repeat the list above)
++      const others = (overview.items || []).filter((item) => item.id !== overview.active && !item.same_as);
+       if (!others.length) return;                     // one connection: the panel is exactly as before
+       mainName = (overview.items || []).find((item) => item.id === overview.active)?.name || "";
+       groupOrder = others;
+@@ -5206,6 +5208,7 @@ const showContext = guard(async () => {
+ // ---- settings -----------------------------------------------------------------------------------------------------
+ const TABS = [["defaults", "General"], ["appearance", "Appearance"], ["shortcuts", "Shortcuts"],
+               ["account", "Models"], ["context", "Context"], ["mcp", "MCP servers"], ["skills", "Skills"],
++              ["github", "GitHub"],
+               ["usage", "Usage"], ["workspaces", "Workspaces"], ["trash", "Trash"], ["about", "About"]];
+ const SETTINGS_GROUPS = { mcp: "Tools", usage: "Data", about: "Freehand" };
+ // what each page is for, under its title: one line, in the person's terms
+@@ -5217,13 +5220,14 @@ const SETTINGS_HEADS = {
+   context: ["Context", "What happens when a long conversation outgrows the model's context window."],
+   mcp: ["MCP servers", "Tools from MCP servers. The model reaches them from bash with freehand mcp."],
+   skills: ["Skills", "Instructions you keep for particular kinds of task, read by the model when one matches."],
++  github: ["GitHub", "The GitHub CLI, your GitHub sign-in, and GitHub's MCP server."],
+   usage: ["Usage", "What your conversations cost, estimated from the tokens they used."],
+   workspaces: ["Workspaces", "Folders Freehand made so a conversation could work apart from your checkout."],
+   trash: ["Trash", "Deleted conversations, with their history, until you delete them for good."],
+   about: ["About", ""],
+ };
+ // the pages the workbench draws (its panels), in the one settings window rather than in a second one of their own
+-const WORKBENCH_TABS = { context: "compaction", appearance: "appearance", shortcuts: "shortcuts",
++const WORKBENCH_TABS = { context: "compaction", appearance: "appearance", shortcuts: "shortcuts", github: "github",
+   usage: "usage", workspaces: "workspaces", trash: "trash" };
+ 
+ // an option with a glyph shows only the glyph; its words stay in the button, for a screen reader and a tooltip
+@@ -5496,6 +5500,23 @@ async function openSettings(tab = null, adding = null) {
+             else draw();
+           }, "Notify when a reply is ready")));
+         if (notifyNote) pane.append(el("p", "lede warn", notifyNote));
++        // the unofficial Windows build: closing the window hides it behind a tray icon (desktop/windows/tray.js)
++        if (desktop?.trayOnClose) {
++          const traySlot = el("div", "tray-setting-slot");
++          pane.append(traySlot);
++          desktop.trayOnClose().then((on) => {
++            if (on === null || !alive()) return;
++            const control = toggle(on, async (enabled) => {
++              try { await desktop.setTrayOnClose(enabled); toast(enabled ? "Closing the window keeps Freehand in the tray"
++                : "Closing the window quits Freehand"); } catch (err) { toast(err.message); }
++            }, "Minimize to tray on close");
++            const row = card("Minimize to tray on close", "Closing the window keeps Freehand running in the "
++              + "notification area: click its icon to open it again, or choose Quit from its menu (or File → Quit, "
++              + "Ctrl+Q) to exit. On by default.", control);
++            row.classList.add("tray-setting");
++            traySlot.replaceChildren(el("h3", "", "Window"), row);
++          }).catch(() => {});
++        }
+         const limits = el("div", "settings-more");
+         pane.append(limits);
+         window.freehandWorkbench?.render("limits", limits);
+@@ -5574,6 +5595,12 @@ async function openSettings(tab = null, adding = null) {
+           add();
+         });
+         pane.append(form);
++        // the MCP Registry, or a GitHub repository: what to run, shown and confirmed first (unofficial Windows port)
++        pane.append(el("h3", "", "Add from registry / repo"));
++        const installer = el("div", "settings-more");
++        pane.append(installer);
++        window.freehandWorkbench?.render("mcpinstall", installer, { reload: async () => {
++          data = await api(settingsUrl); if (alive()) draw(); } });
+       },
+       skills() {
+         // the person's own skills are listed (and edited) above, by the workbench; a project's come from its folder
+diff --git a/src/freehand/web/workbench.css b/src/freehand/web/workbench.css
+index 7af9e1b..93451c9 100644
+--- a/src/freehand/web/workbench.css
++++ b/src/freehand/web/workbench.css
+@@ -186,3 +186,18 @@ dialog.settings .card.conn-sub .model-checklist-row input[type="checkbox"] { wid
+ dialog.settings .card.conn-sub .model-checklist-row .model-checklist-name { overflow-wrap: anywhere; }
+ dialog.settings .card.conn-sub .model-checklist-row .model-checklist-mark { color: var(--muted);
+   font-size: 11.5px; flex: none; }
++
++/* unofficial Windows port: Settings -> GitHub, the MCP installer, the skill installer */
++.workbench .wb-log, .wb-command { margin: 8px 0; padding: 10px 12px; max-height: 220px; overflow: auto; white-space: pre-wrap;
++  overflow-wrap: anywhere; border-radius: 8px; background: var(--codebg); color: var(--soft); font: 12px/1.5 var(--mono); }
++.wb-command { color: var(--ink); max-height: 160px; }
++.workbench .wb-device-code { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 8px 0; padding: 12px;
++  border-radius: 10px; background: var(--fill); }
++.workbench .wb-device-code b { font: 600 20px/1.2 var(--mono); letter-spacing: .08em; color: var(--ink); }
++.workbench .wb-results, .workbench .wb-chosen { margin-top: 10px; }
++.workbench .wb-plan { margin-top: 6px; }
++.workbench .card.warn .what span { color: var(--amber); }
++.workbench .wb-mcp-install .wb-row input[type="text"], .workbench .skill-installer .wb-row input[type="url"] { flex: 1; min-width: 0; width: auto; }
++.wb-mcp-review p { margin: 6px 0; }
++.wb-mcp-review p.warn { color: var(--amber); }
++.workbench a.btn { text-decoration: none; display: inline-flex; align-items: center; }
+diff --git a/src/freehand/web/workbench.js b/src/freehand/web/workbench.js
+index e807de1..bf2614d 100644
+--- a/src/freehand/web/workbench.js
++++ b/src/freehand/web/workbench.js
+@@ -25,7 +25,7 @@
+   const commitDrafts = new Map();
+   const filesAt = new Map();                          // the Files list's folder and options, per conversation
+   // pages of the settings window (the workbench draws them there) and the settings tab each is on
+-  const settingsTab = { workspaces: "workspaces", usage: "usage", trash: "trash",
++  const settingsTab = { workspaces: "workspaces", usage: "usage", trash: "trash", github: "github",
+     skills: "skills", appearance: "appearance", health: "about", compaction: "context", shortcuts: "shortcuts" };
+   const button = (text, run, cls = "") => {
+     const node = el("button", "btn " + cls, text);
+@@ -188,6 +188,31 @@
+     return node;
+   };
+   const danger = (title, detail, action = "Continue") => confirmDialog(title, detail, action, { danger: true });
++  // an outside page, opened in the system browser (the desktop app sends window.open there)
++  const link = (words, url) => {
++    const node = el("a", "btn", words);
++    node.href = url; node.target = "_blank"; node.rel = "noopener noreferrer";
++    return node;
++  };
++  // a background job of the server (an installation, a sign-in): its lines in *log* until it ends (Windows port)
++  const follow = (job, log, ended, each = null) => {
++    log.hidden = false;
++    const show = (view) => {
++      log.textContent = (view.lines || []).join("\n") + (view.error ? `\n${view.error}` : "");
++      log.scrollTop = log.scrollHeight;
++      if (each) each(view);
++    };
++    show(job);
++    const tick = async () => {
++      let view;
++      try { view = await request("job", { id: job.id }); } catch (error) { log.append(`\n${error.message}`); return; }
++      show(view);
++      if (view.state === "running") { if (log.isConnected) setTimeout(tick, 700); return; }
++      if (view.state !== "done") toast(view.error || "It did not finish.");
++      await ended(view);
++    };
++    setTimeout(tick, 400);
++  };
+   // Settings overlays a still-usable drawer; each surface owns its attached body independently.
+   const active = (body) => body.isConnected
+     && (!body.closest("dialog") || body.closest("dialog").open)
+@@ -2469,6 +2494,185 @@
+       if (profile && !profile.id && profile.preset === "custom") body.querySelector("details").open = true;
+       void refreshLimits();
+     },
++    // ---- unofficial Windows port: Settings -> GitHub, MCP servers -> Add from registry / repo, skills install --
++    async github(body) {
++      const data = await request("github");
++      if (!active(body)) return;
++      const again = () => render("github", settingsHost || body.parentNode);
++      const log = el("pre", "wb-log");
++      log.hidden = true;
++      const nodes = [];
++      const ghVersion = (data.gh.version || "").replace(/^gh version /, "").split(" ")[0];
++      const ghCard = card("GitHub CLI (gh)", data.gh.path ? `${ghVersion || "installed"} · ${data.gh.path}`
++        : "Not installed. Freehand signs in to GitHub with it, and the model can use it from bash.");
++      const gitCard = card("Git for Windows", data.git.path ? `${(data.git.version || "").replace(/^git version /, "")}`
++        + ` · ${data.git.path}${data.git.bash ? ` · bash: ${data.git.bash}` : ""}`
++        : "Not installed. Freehand runs commands with its bash.exe, and Git with it.");
++      const install = (what, name) => button(`Install with winget…`, async () => {
++        const command = `winget install --id ${what === "git" ? "Git.Git" : "GitHub.cli"} -e --source winget`;
++        if (!await confirmDialog(`Install ${name}?`, "Freehand runs this hidden and shows its progress here. "
++          + "Windows may ask for permission.", "Install", { extra: el("pre", "wb-command", command) })) return;
++        const job = await post("github", { op: "install", what, confirm: true });
++        follow(job, log, () => again());
++      });
++      if (!data.gh.path) ghCard.append(data.windows && data.winget ? install("gh", "the GitHub CLI")
++        : link("Get gh", "https://cli.github.com/"));
++      if (!data.git.path && data.windows) gitCard.append(data.winget ? install("git", "Git for Windows")
++        : link("Get Git", "https://gitforwindows.org/"));
++      nodes.push(heading("Tools"), ghCard, gitCard);
++      // the account
++      nodes.push(heading("Account"));
++      const acct = data.account;
++      if (acct.signed_in) {
++        nodes.push(card(`Signed in as ${acct.user}`, `github.com${acct.protocol ? ` · Git over ${acct.protocol}` : ""}`
++          + " · gh keeps the token, Freehand does not",
++          button("Set up Git credentials", async () => {
++            const done = await post("github", { op: "setup-git" }); toast(done.detail || "Git set up");
++          }),
++          button("Sign out…", async () => {
++            if (!await danger("Sign out of GitHub?", `gh forgets the sign-in of ${acct.user} on this computer.`,
++              "Sign out")) return;
++            await post("github", { op: "logout", user: acct.user, confirm: true }); again();
++          }, "danger")));
++      } else {
++        const code = el("div", "wb-device-code");
++        code.hidden = true;
++        const signIn = button("Sign in with GitHub", async () => {
++          const job = await post("github", { op: "login" });
++          signIn.hidden = true;
++          follow(job, log, () => again(), (view) => {
++            if (view.code && code.hidden) {
++              code.hidden = false;
++              code.replaceChildren(el("span", "", "Enter this code at github.com/login/device:"),
++                el("b", "mono", view.code), button("Copy code", () => copy(view.code, "code copied")),
++                link("Open github.com/login/device", view.url));
++              window.open(view.url, "_blank", "noopener");
++            }
++          });
++        }, "ink");
++        signIn.disabled = !data.gh.path;
++        nodes.push(card("Not signed in", data.gh.path ? (acct.detail || "Sign in with your browser: gh shows a one-time "
++          + "code, GitHub asks for it.") : "Install the GitHub CLI first.", signIn), code);
++        if (data.jobs.login) follow({ id: data.jobs.login, state: "running", lines: [] }, log, () => again());
++      }
++      // GitHub's MCP server
++      nodes.push(heading("MCP"));
++      const mcpToggle = toggle(data.mcp.enabled, guard(async (on) => {
++        await post("github", { op: "mcp", enabled: on });
++        toast(on ? "GitHub MCP server added" : "GitHub MCP server removed");
++      }), "Add GitHub MCP server");
++      mcpToggle.disabled = !data.mcp.enabled && (!acct.signed_in || data.mcp.taken);
++      nodes.push(card("Add GitHub MCP server", data.mcp.taken ? `Another server is named ${data.mcp.name}; remove it under`
++        + " MCP servers first." : `${data.mcp.url} as "${data.mcp.name}". Its token is asked of gh each time it is `
++        + "called and never written to Freehand's settings. New conversations see it.", mcpToggle));
++      if (data.jobs.install) follow({ id: data.jobs.install, state: "running", lines: [] }, log, () => again());
++      body.replaceChildren(...nodes, log);
++    },
++    async mcpinstall(body, sid, options = {}) {
++      body.replaceChildren();
++      const out = el("div", "wb-mcp-install");
++      const query = textBox("", "text", "Search the MCP Registry, or paste a GitHub repository URL");
++      query.setAttribute("aria-label", "Search the MCP Registry");
++      const results = el("div", "wb-results");
++      const chosen = el("div", "wb-chosen");
++      const search = button("Search", async () => {
++        results.replaceChildren(text("Searching…"));
++        chosen.replaceChildren();
++        const found = await request("mcp-registry", { q: query.value.trim() });
++        results.replaceChildren(...(found.servers.length ? found.servers.map((server) => {
++          const row = card(server.title || server.name, `${server.name}${server.version ? ` ${server.version}` : ""}`
++            + ` · ${server.kinds.join(", ") || "nothing Freehand can start"}${server.guessed ? " · guessed" : ""}`
++            + (server.description ? ` — ${server.description}` : ""),
++            button("Choose", () => choose(server.key)));
++          return row;
++        }) : [text("Nothing found. Try other words, or paste the server's GitHub repository URL.")]));
++      });
++      query.addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); search.click(); } });
++      const choose = async (key) => {
++        chosen.replaceChildren(text("Loading…"));
++        const info = await request("mcp-server", { key });
++        const values = {};
++        const name = textBox(info.name, "text", "name");
++        name.setAttribute("aria-label", "Server name");
++        const usable = info.plans.filter((p) => p.supported);
++        const pick = select(info.plans.map((p) => [p.id, p.supported ? p.label : `${p.label} (${p.why})`]),
++          (usable[0] || info.plans[0] || {}).id || "", () => drawPlan());
++        [...pick.options].forEach((option, i) => { option.disabled = !info.plans[i].supported; });
++        pick.setAttribute("aria-label", "How to run it");
++        const planBox = el("div", "wb-plan");
++        const log = el("pre", "wb-log"); log.hidden = true;
++        const drawPlan = () => {
++          const plan = info.plans.find((p) => p.id === pick.value);
++          planBox.replaceChildren();
++          if (!plan) { planBox.append(text("This server offers nothing Freehand can start.", "lede warn")); return; }
++          for (const need of plan.prerequisites || []) {
++            planBox.append(card(need.name, need.found ? `found: ${need.found}` : `${need.tool} was not found: it is needed `
++              + "to start this server.", ...(need.found ? [] : [need.can_install ? button("Install with winget…", async () => {
++                if (!await confirmDialog(`Install ${need.name}?`, "Freehand runs this hidden and shows its progress here.",
++                  "Install", { extra: el("pre", "wb-command", `winget install --id ${need.winget} -e --source winget`) })) return;
++                follow(await post("mcp-prereq", { tool: need.tool, confirm: true }), log, () => choose(key));
++              }) : link(`Get ${need.name}`, need.url)])));
++          }
++          for (const input of plan.inputs) {
++            const label = `${input.name}${input.required ? " *" : ""}`;
++            const detail = [input.description, input.secret ? `secret: kept in ${info.secrets_at}` : "",
++              input.where === "env" ? "environment variable" : input.where === "header" ? "HTTP header" : ""]
++              .filter(Boolean).join(" · ");
++            let control;
++            if (input.choices.length) {
++              control = select([["", "—"], ...input.choices.map((c) => [c, c])], values[input.key] ?? input.default,
++                (v) => { values[input.key] = v; });
++            } else {
++              control = textBox(values[input.key] ?? input.default, input.secret ? "password" : "text", input.hint);
++              control.autocomplete = "off";
++              control.addEventListener("input", () => { values[input.key] = control.value; });
++            }
++            control.setAttribute("aria-label", input.name);
++            const row = card(label, detail, control);
++            if (plan.gh_token && input.where === "header" && /authorization/i.test(input.name)) {
++              const useGh = toggle(values[input.key] === "${gh:token}", (on) => {
++                values[input.key] = on ? "${gh:token}" : ""; control.disabled = on; control.value = "";
++              }, "Use the GitHub CLI's token");
++              row.append(el("span", "note", "gh's token"), useGh);
++            }
++            planBox.append(row);
++          }
++          if (!plan.inputs.length) planBox.append(text("It needs no settings."));
++          planBox.append(actions("Nothing runs before you confirm the exact command.", button("Review and add…", async () => {
++            const view = await post("mcp-preview", { key, plan: plan.id, name: name.value.trim(), values });
++            const extra = el("div", "wb-mcp-review");
++            extra.append(el("p", "", plan.kind === "remote" ? "Freehand will connect to:" : "Freehand will run:"),
++              el("pre", "wb-command", view.shown.join("\n")),
++              el("p", "", `From: ${info.server.repository || info.server.name}${info.server.guessed
++                ? " (guessed from the repository, not from the MCP Registry)" : ""}`));
++            if (view.secrets.length) extra.append(el("p", "", `Secrets ${view.secrets.join(", ")} go to ${view.secrets_at}; `
++              + "the settings only name them."));
++            if (view.taken) extra.append(el("p", "warn", `This replaces the server named ${name.value.trim()}.`));
++            if (!await confirmDialog(`Add ${name.value.trim()}?`, "It then starts once, to list its tools: it runs "
++              + "with your account's rights, so add only servers you trust.", "Add and test", { extra })) return;
++            const job = await post("mcp-install", { key, plan: plan.id, name: name.value.trim(), values, confirm: true,
++              replace: view.taken });
++            follow(job, log, async (done) => {
++              const result = done.result || {};
++              if (result.ok) toast(`${result.name} added: ${result.tools.length} tools`);
++              else if (done.state === "done") log.append(`\nIt was added, but did not answer: remove it above, or fix `
++                + "its settings and add it again.");
++              if (options.reload) await options.reload();
++            });
++          }, "ink")), log);
++        };
++        chosen.replaceChildren(
++          card(info.server.title || info.server.name, `${info.server.name}${info.server.version ? ` ${info.server.version}`
++            : ""}${info.server.description ? ` — ${info.server.description}` : ""}`,
++          ...(info.server.repository ? [link("Source", info.server.repository)] : [])),
++          ...(info.server.guessed ? [text("Not in the MCP Registry: what to run was guessed from the repository. "
++            + "Check it before you add it.", "lede warn")] : []),
++          card("Name", "How the model refers to it", name), card("Run with", "", pick), planBox);
++        drawPlan();
++      };
++      out.append(row(query, search), results, chosen);
++      body.append(out);
++    },
+     async skills(body) {
+       const data = await request("skills");
+       if (!active(body)) return;
+@@ -2500,10 +2704,61 @@
+       const rows = data.items.map((skill) => card(skill.name, about(skill.text) || short(skill.path),
+         button(tr("Edit", "编辑"), () => edit(skill)),
+         button(tr("Remove…", "移除…"), async () => {
+-          if (await danger("Remove skill?", skill.name, "Remove")) {
++          // the whole folder goes: SKILL.md and its references and scripts (Windows port)
++          if (await danger("Remove skill?", `${skill.name}: the folder ${skill.folder || short(skill.path)} and its `
++            + `${skill.files || 1} file${skill.files === 1 ? "" : "s"} are deleted.`, "Remove")) {
+             await post("skill", { name: skill.name, remove: true, confirm: true }); await open("skills");
+           }
+         }, "danger")));
++      // installing: a GitHub repository or folder, or a .zip on this computer (unofficial Windows port)
++      const installer = el("div", "settings-block skill-installer");
++      installer.hidden = true;
++      const source = textBox("", "url", "https://github.com/<owner>/<repo>/tree/<branch>/<folder>");
++      source.setAttribute("aria-label", "GitHub URL of a skill");
++      const zip = el("input"); zip.type = "file"; zip.accept = ".zip,application/zip"; zip.hidden = true;
++      zip.setAttribute("aria-label", "Install a skill from a .zip");
++      const found = el("div", "wb-results");
++      const showPreview = (got) => {
++        const picked = new Set(got.skills.filter((s) => !s.problems.length).map((s) => s.name));
++        found.replaceChildren(text(`From ${got.origin}, into ${got.root}:`), ...got.skills.map((skill) => {
++          const box = el("input"); box.type = "checkbox"; box.checked = picked.has(skill.name);
++          box.disabled = Boolean(skill.problems.length);
++          box.setAttribute("aria-label", `Install ${skill.name || skill.folder}`);
++          box.addEventListener("change", () => { if (box.checked) picked.add(skill.name); else picked.delete(skill.name); });
++          const what = card(skill.name || skill.folder, (skill.problems.length ? `Cannot be installed: ${skill.problems.join("; ")}`
++            : skill.description) + ` · ${skill.count} file${skill.count === 1 ? "" : "s"}, ${size(skill.bytes)}`
++            + (skill.exists ? " · replaces the installed one" : ""), box);
++          if (skill.problems.length) what.classList.add("warn");
++          return what;
++        }), actions("The model follows a skill's instructions: install only skills you trust.",
++          button("Install", async () => {
++            const names = [...picked];
++            if (!names.length) { toast("Choose a skill"); return; }
++            const replacing = got.skills.filter((s) => s.exists && picked.has(s.name)).map((s) => s.name);
++            if (replacing.length && !await danger("Replace skills?", `${replacing.join(", ")} will be replaced.`, "Replace")) return;
++            const done = await post("skill-install", { id: got.id, names, replace: replacing.length > 0, confirm: true });
++            toast(`Installed ${done.installed.map((s) => s.name).join(", ")}`);
++            await open("skills");
++          }, "ink")));
++      };
++      zip.addEventListener("change", guard(async () => {
++        const file = zip.files[0]; if (!file) return;
++        if (file.size > 40e6) throw new Error("Archives are limited to 40 MB.");
++        found.replaceChildren(text("Reading…"));
++        const data64 = await new Promise((resolve, reject) => {
++          const reader = new FileReader();
++          reader.onload = () => resolve(String(reader.result).split(",", 2)[1] || "");
++          reader.onerror = () => reject(new Error("The file could not be read."));
++          reader.readAsDataURL(file);
++        });
++        zip.value = "";
++        showPreview(await post("skill-preview", { zip_base64: data64, filename: file.name }));
++      }));
++      installer.append(el("h3", "", "Install skills"), row(source, button("Read", async () => {
++        found.replaceChildren(text("Reading…"));
++        showPreview(await post("skill-preview", { url: source.value.trim() }));
++      }), button("Choose a .zip…", () => zip.click())), text("A repository, a folder of one, or a .zip: every folder with "
++        + "a SKILL.md is a skill, installed whole. Nothing is written before you choose Install."), found, zip);
+       const nameRow = card(tr("Name", "名称"), tr("Letters, digits and dashes", "字母、数字和连字符"), name);
+       sheet.append(el("h3", "", tr("Write a skill", "编写技能")), nameRow, content.wrap,
+         actions(tr("Review a skill before you save it: conversations follow it.", "保存前请检查：会话会照做。"),
+@@ -2516,7 +2771,9 @@
+             await open("skills"); toast("Skill saved");
+           }, "ink")));
+       body.replaceChildren(heading(tr("Your skills", "你的技能"),
++        button(tr("Install…", "安装…"), () => { installer.hidden = false; source.focus(); }),
+         button(tr("Import…", "导入…"), () => upload.click()), button(tr("New skill", "新建技能"), () => edit(null))),
++      installer,
+       ...rows, ...(rows.length ? [] : [el("div", "card empty", tr("No skills yet. Write one, or import a SKILL.md.",
+         "还没有技能。新建一个，或导入 SKILL.md。"))]), upload, sheet);
+     },
 diff --git a/src/freehand/workbench.py b/src/freehand/workbench.py
-index 3cdcaa6..9d58095 100644
+index 3cdcaa6..c32115f 100644
 --- a/src/freehand/workbench.py
 +++ b/src/freehand/workbench.py
 @@ -9,7 +9,6 @@ import re
@@ -1419,7 +3741,47 @@ index 3cdcaa6..9d58095 100644
          with (path / ".state" / "session.lock").open("r") as stream:
              try:
                  fcntl.flock(stream, fcntl.LOCK_SH | fcntl.LOCK_NB)
-@@ -586,7 +595,7 @@ class Workbench:
+@@ -378,8 +387,15 @@ class Workbench:
+             for path in sorted(root.glob("*/SKILL.md")):
+                 if path.is_symlink() or path.parent.is_symlink() or path.stat().st_size > 1_000_000:
+                     continue
+-                rows.append({"name": path.parent.name, "text": path.read_text(encoding="utf-8"), "path": str(path)})
+-            return {"items": rows}
++                files = sum(1 for f in path.parent.rglob("*") if f.is_file())   # the folder is the skill
++                rows.append({"name": path.parent.name, "text": path.read_text(encoding="utf-8"), "path": str(path),
++                             "folder": str(path.parent), "files": files})
++            return {"items": rows, "root": str(root)}
++        if action in WINDOWS_EXTRAS_GET:                # Settings -> GitHub, MCP and skill installers
++            try:
++                return windows_extras_get(action, data)
++            except ValueError as exc:
++                raise WorkbenchError(str(exc)) from None
+         if action in ("git-summary", "scripts"):
+             _, cwd, project = self.place(data)
+             if action == "scripts":
+@@ -457,6 +473,11 @@ class Workbench:
+     def post(self, action: str, data: dict) -> dict:
+         if action in ("state", "endpoint-key", "advanced", "connection", "connection-models", "limits-install"):
+             return self._post(action, data)
++        if action in WINDOWS_EXTRAS_POST:               # network and installations: not under the shared lock
++            try:
++                return windows_extras_post(action, data)
++            except ValueError as exc:
++                raise WorkbenchError(str(exc)) from None
+         with self.lock:
+             return self._post(action, data)
+ 
+@@ -534,7 +555,8 @@ class Workbench:
+             require(not target.is_symlink(), "A linked skill cannot be edited here.")
+             if data.get("remove"):
+                 require(data.get("confirm") is True, "Confirm removal.")
+-                target.unlink()
++                from freehand import skill_install
++                skill_install.remove(name)              # the whole folder, references and scripts too
+             else:
+                 text = data.get("text")
+                 require(isinstance(text, str) and 0 < len(text.encode()) <= 1_000_000,
+@@ -586,7 +608,7 @@ class Workbench:
                  raise WorkbenchError("Unknown terminal operation.")
              return {"ok": True}
          if action == "open-folder":
@@ -1428,6 +3790,316 @@ index 3cdcaa6..9d58095 100644
              return {"ok": True}
          if action == "editor":
              editor = data.get("editor") or "code"
+@@ -741,3 +763,75 @@ class Workbench:
+     def close(self) -> None:
+         for term in list(self.terminals.values()):
+             term.close()
++
++
++# ---- unofficial Windows port: Settings -> GitHub, the MCP installer, the skill installer --------------------------- #
++WINDOWS_EXTRAS_GET = {"github", "job", "mcp-registry", "mcp-server"}
++WINDOWS_EXTRAS_POST = {"github", "job-cancel", "mcp-preview", "mcp-install", "mcp-prereq", "mcp-remove",
++                       "skill-preview", "skill-install"}
++
++
++def windows_extras_get(action: str, data: dict) -> dict:
++    from freehand import github, jobs, mcp_install
++    if action == "github":
++        return github.status()
++    if action == "job":
++        job = jobs.get(str(data.get("id") or ""))
++        require(job is not None, "That job has ended and was forgotten.", 404)
++        return job.view()
++    if action == "mcp-registry":
++        return {"servers": mcp_install.search(str(data.get("q") or ""))}
++    return mcp_install.details(str(data.get("key") or ""))
++
++
++def windows_extras_post(action: str, data: dict) -> dict:
++    from freehand import github, jobs, mcp_install, skill_install
++    values = data.get("values") if isinstance(data.get("values"), dict) else {}
++    if action == "github":
++        op = data.get("op")
++        if op == "install":
++            require(data.get("confirm") is True, "Confirm the installation first.")
++            return github.install(str(data.get("what") or "gh")).view()
++        if op == "login":
++            return github.login().view()
++        if op == "logout":
++            require(data.get("confirm") is True, "Confirm signing out.")
++            return github.logout(str(data.get("user") or ""))
++        if op == "setup-git":
++            return github.setup_git()
++        if op == "mcp":
++            return github.set_mcp(data.get("enabled") is True)
++        raise WorkbenchError("Unknown GitHub action.")
++    if action == "job-cancel":
++        job = jobs.get(str(data.get("id") or ""))
++        require(job is not None, "That job has ended.", 404)
++        job.cancel()
++        return job.view()
++    if action == "mcp-preview":
++        return mcp_install.preview(str(data.get("key") or ""), str(data.get("plan") or ""),
++                                   str(data.get("name") or ""), values)
++    if action == "mcp-install":
++        require(data.get("confirm") is True, "Confirm the command first.")
++        return mcp_install.install(str(data.get("key") or ""), str(data.get("plan") or ""),
++                                   str(data.get("name") or ""), values, replace=data.get("replace") is True).view()
++    if action == "mcp-prereq":
++        require(data.get("confirm") is True, "Confirm the installation first.")
++        return mcp_install.install_prerequisite(str(data.get("tool") or "")).view()
++    if action == "mcp-remove":
++        require(data.get("confirm") is True, "Confirm removal.")
++        mcp_install.remove(str(data.get("name") or ""))
++        return {"ok": True}
++    if action == "skill-preview":
++        if data.get("zip_base64"):
++            import base64
++            raw = str(data["zip_base64"])
++            require(len(raw) <= skill_install.MAX_ZIP * 4 // 3 + 8, "Archives are limited to 40 MB.", 413)
++            try:
++                blob = base64.b64decode(raw, validate=True)
++            except ValueError:
++                raise WorkbenchError("The archive did not arrive whole.") from None
++            return skill_install.preview(str(data.get("filename") or "a .zip file")[:200], blob)
++        return skill_install.preview(str(data.get("url") or ""))
++    require(data.get("confirm") is True, "Confirm the installation first.")
++    names = [n for n in data.get("names") or [] if isinstance(n, str)]
++    return skill_install.install(str(data.get("id") or ""), names, replace=data.get("replace") is True)
+diff --git a/tests/desktop_about_windows.js b/tests/desktop_about_windows.js
+new file mode 100644
+index 0000000..fda6c2c
+--- /dev/null
++++ b/tests/desktop_about_windows.js
+@@ -0,0 +1,53 @@
++// Help -> About Freehand in the unofficial Windows build (desktop/windows/about.js).
++const assert = require("node:assert/strict");
++const { test } = require("node:test");
++const path = require("node:path");
++const { aboutInfo, noticeFiles, showAbout, upstreamOf, DISCLAIMER } = require("../desktop/windows/about.js");
++
++const pkg = { productName: "Freehand (Unofficial Windows)", freehandUpdateRepo: "saharben/freehand-windows",
++  freehandUpstream: { tag: "v0.1.3", commit: "0123456789abcdef0123456789abcdef01234567" } };
++const versions = { electron: "39.0.0", chrome: "142.0.0.0", node: "22.20.0" };
++
++test("the upstream version is the Windows version without -win.<n>", () => {
++  assert.equal(upstreamOf("0.1.3-win.2"), "0.1.3");
++  assert.equal(upstreamOf("0.2.0-beta.1.win.4"), "0.2.0-beta.1");
++  assert.equal(upstreamOf("0.1.3"), "0.1.3");
++});
++
++test("About names both versions, says it is unofficial, links the repository and the licenses", () => {
++  const info = aboutInfo(pkg, "0.1.3-win.2", versions);
++  assert.equal(info.title, "About Freehand");
++  assert.equal(info.message, "Freehand (Unofficial Windows) 0.1.3-win.2");
++  assert.match(info.detail, /microsoft\/FreeHand v0\.1\.3 \(commit 0123456789ab\)/);
++  assert.ok(info.detail.includes(DISCLAIMER));
++  assert.match(DISCLAIMER, /^Unofficial Windows build, not affiliated with Microsoft/);
++  assert.match(info.detail, /https:\/\/github\.com\/saharben\/freehand-windows/);
++  assert.match(info.detail, /Electron 39\.0\.0 · Chromium 142\.0\.0\.0 · Node\.js 22\.20\.0/);
++  assert.match(info.detail, /Copyright \(c\) Microsoft Corporation, MIT License/);
++  assert.match(info.detail, /Copyright \(c\) 2026 ADADP AI LTD, MIT License/);
++  assert.deepEqual(info.buttons, ["OK", "Open repository", "License and notices", "Third-party notices"]);
++});
++
++test("without build metadata the upstream tag comes from the version and a bad repository is not linked", () => {
++  const info = aboutInfo({ freehandUpdateRepo: "evil.example/../x y" }, "0.1.4-win.1", {});
++  assert.match(info.detail, /microsoft\/FreeHand v0\.1\.4 with/);
++  assert.equal(info.repoUrl, "https://github.com/saharben/freehand-windows");
++});
++
++test("each button opens what it says, from the install folder", async () => {
++  const dir = path.join("C:", "Users", "sam", "AppData", "Local", "Programs", "freehand");
++  const files = noticeFiles(dir);
++  assert.equal(files.thirdParty, path.join(dir, "THIRD_PARTY_NOTICES.txt"));
++  for (const [response, expected] of [[0, []], [1, ["url https://github.com/saharben/freehand-windows"]],
++    [2, [`path ${files.license}`]], [3, [`path ${files.thirdParty}`, `path ${files.chromium}`]]]) {
++    const opened = [];
++    let shown;
++    const dialog = { showMessageBox: async (win, options) => { shown = options; return { response }; } };
++    const shell = { openExternal: async (u) => opened.push(`url ${u}`), openPath: async (p) => opened.push(`path ${p}`) };
++    assert.equal(await showAbout({ dialog, shell, win: null, pkg, version: "0.1.3-win.2", installDir: dir,
++      fileExists: () => true }), response);
++    assert.equal(shown.type, "info");
++    assert.equal(shown.title, "About Freehand");
++    assert.deepEqual(opened, expected);
++  }
++});
+diff --git a/tests/desktop_tray_windows.js b/tests/desktop_tray_windows.js
+new file mode 100644
+index 0000000..756e4d8
+--- /dev/null
++++ b/tests/desktop_tray_windows.js
+@@ -0,0 +1,169 @@
++// Minimize to tray on close in the unofficial Windows build (desktop/windows/tray.js), with fake Electron parts.
++const assert = require("node:assert/strict");
++const { test } = require("node:test");
++const fs = require("node:fs");
++const path = require("node:path");
++const { EventEmitter } = require("node:events");
++const { createTray, trayOnClose, TOOLTIP, NOTICE } = require("../desktop/windows/tray.js");
++
++class FakeWindow extends EventEmitter {
++  constructor() { super(); this.visible = true; this.minimized = false; this.focused = 0; this.destroyed = false; }
++  isDestroyed() { return this.destroyed; }
++  isVisible() { return this.visible; }
++  isMinimized() { return this.minimized; }
++  restore() { this.minimized = false; }
++  show() { this.visible = true; }
++  hide() { this.visible = false; }
++  focus() { this.focused += 1; }
++  // what Electron does on a close: the "close" listeners, then it closes unless one prevented it
++  close() {
++    let prevented = false;
++    this.emit("close", { preventDefault: () => { prevented = true; } });
++    if (!prevented) { this.destroyed = true; this.visible = false; }
++    return !prevented;
++  }
++}
++
++function setup(state = {}) {
++  const app = new EventEmitter();
++  app.isQuitting = false;
++  app.quits = 0;
++  // app.quit() as Electron does it: before-quit first, then each window's close
++  app.quit = () => { app.quits += 1; app.emit("before-quit"); if (win && !win.destroyed) win.close(); };
++  const trays = [], notices = [], updates = [];
++  let updateQuit = null;
++  class Tray extends EventEmitter {
++    constructor(image) { super(); this.image = image; this.destroyed = false; trays.push(this); }
++    setToolTip(text) { this.tooltip = text; }
++    setContextMenu(menu) { this.menu = menu; }
++    isDestroyed() { return this.destroyed; }
++    destroy() { this.destroyed = true; }
++  }
++  const Menu = { buildFromTemplate: (items) => ({ items }) };
++  class Notification extends EventEmitter {
++    static isSupported() { return true; }
++    constructor(options) { super(); this.options = options; }
++    show() { notices.push(this); }
++  }
++  const saved = { ...state };
++  let win = new FakeWindow();
++  const controller = createTray({ app, Tray, Menu, Notification, image: "icon.png",
++    readState: () => ({ ...saved }), remember: (changes) => Object.assign(saved, changes),
++    checkUpdates: () => updates.push("checked"), getWindow: () => win,
++    onUpdateQuit: (mark) => { updateQuit = mark; } });
++  controller.attach(win);
++  return { app, controller, trays, notices, updates, saved, get win() { return win; }, updateQuit: () => updateQuit(),
++    item: (label) => trays.at(-1).menu.items.find((i) => i.label === label) };
++}
++
++test("the setting is on by default and stored with the desktop preferences", () => {
++  assert.equal(trayOnClose({}), true);
++  assert.equal(trayOnClose(undefined), true);
++  assert.equal(trayOnClose({ minimizeToTray: true }), true);
++  assert.equal(trayOnClose({ minimizeToTray: false }), false);
++  const t = setup();
++  assert.equal(t.controller.enabled(), true);
++  assert.equal(t.controller.set(false), false);
++  assert.equal(t.saved.minimizeToTray, false);
++});
++
++test("closing the window hides it behind the app's icon, with its tooltip and menu", () => {
++  const t = setup();
++  assert.equal(t.win.close(), false);
++  assert.equal(t.win.isVisible(), false);
++  assert.equal(t.win.isDestroyed(), false);
++  assert.equal(t.trays.length, 1);
++  assert.equal(t.trays[0].image, "icon.png");
++  assert.equal(t.trays[0].tooltip, TOOLTIP);
++  assert.equal(TOOLTIP, "Freehand (Unofficial Windows)");
++  assert.deepEqual(t.trays[0].menu.items.filter((i) => i.label).map((i) => i.label),
++    ["Show Freehand", "Check for Updates…", "Quit"]);
++  assert.equal(t.app.quits, 0);
++});
++
++test("clicking the icon, or Show Freehand, restores and focuses the window", () => {
++  const t = setup();
++  t.win.close();
++  t.win.minimized = true;
++  t.trays[0].emit("click");
++  assert.equal(t.win.isVisible(), true);
++  assert.equal(t.win.isMinimized(), false);
++  assert.equal(t.win.focused, 1);
++  t.win.close();
++  t.item("Show Freehand").click();
++  assert.equal(t.win.isVisible(), true);
++  assert.equal(t.win.focused, 2);
++  t.item("Check for Updates…").click();
++  assert.deepEqual(t.updates, ["checked"]);
++});
++
++test("the first hide says once that Freehand is still running in the tray", () => {
++  const t = setup();
++  t.win.close();
++  assert.equal(t.notices.length, 1);
++  assert.equal(t.notices[0].options.title, NOTICE.title);
++  assert.match(t.notices[0].options.body, /still running in the tray/);
++  assert.equal(t.saved.trayNoticeShown, true);
++  t.notices[0].emit("click");
++  assert.equal(t.win.isVisible(), true);
++  t.win.close();
++  assert.equal(t.notices.length, 1);
++  const again = setup({ trayNoticeShown: true });                 // and not after a restart either
++  again.win.close();
++  assert.equal(again.notices.length, 0);
++});
++
++test("Quit in the tray menu quits", () => {
++  const t = setup();
++  t.win.close();
++  t.item("Quit").click();
++  assert.equal(t.app.quits, 1);
++  assert.equal(t.app.isQuitting, true);
++  assert.equal(t.win.isDestroyed(), true);
++});
++
++test("File -> Quit, Ctrl+Q and an update's quit-and-install quit (before-quit comes first)", () => {
++  const t = setup();
++  t.app.quit();                                                   // the menu's role quit, its Ctrl+Q included
++  assert.equal(t.win.isDestroyed(), true);
++  const u = setup();
++  u.updateQuit();                                                 // autoUpdater's before-quit-for-update
++  assert.equal(u.win.close(), true);
++});
++
++test("Windows shutting down or signing out closes the window", () => {
++  const t = setup();
++  t.win.emit("session-end");
++  assert.equal(t.win.close(), true);
++});
++
++test("with the setting off, closing quits as before, and turning it off shows a hidden window", () => {
++  const t = setup({ minimizeToTray: false });
++  assert.equal(t.trays.length, 0);
++  assert.equal(t.win.close(), true);
++  const u = setup();
++  u.win.close();
++  u.controller.set(false);
++  assert.equal(u.win.isVisible(), true);
++  assert.equal(u.trays[0].destroyed, true);
++  u.controller.set(true);
++  assert.equal(u.trays.length, 2);
++  u.app.emit("will-quit");
++  assert.equal(u.trays[1].destroyed, true);
++});
++
++test("main.js wires the tray on Windows: launching again shows the hidden window; Settings can change it", () => {
++  const desktop = path.join(__dirname, "..", "desktop");
++  const main = fs.readFileSync(path.join(desktop, "main.js"), "utf8");
++  assert.match(main, /if \(WINDOWS && !SMOKE\) \{[\s\S]*require\("\.\/windows\/tray"\)\.createTray\(/);
++  assert.match(main, /app\.on\("second-instance", \(\) => \{\s*if \(tray\) tray\.show\(\);/);
++  assert.match(main, /if \(tray\) tray\.attach\(win\);/);
++  assert.match(main, /autoUpdater\.on\("before-quit-for-update", mark\)/);
++  assert.match(main, /ipcMain\.handle\("set-tray-on-close", \(event, on\) => \{\s*assertTrusted\(event\);/);
++  const preload = fs.readFileSync(path.join(desktop, "preload.js"), "utf8");
++  assert.match(preload, /trayOnClose: \(\) => ipcRenderer\.invoke\("tray-on-close"\)/);
++  const builder = fs.readFileSync(path.join(desktop, "electron-builder.win.js"), "utf8");
++  assert.match(builder, /"windows\/tray\.js"/);
++  const page = fs.readFileSync(path.join(__dirname, "..", "src", "freehand", "web", "app.js"), "utf8");
++  assert.match(page, /card\("Minimize to tray on close"/);
++});
 diff --git a/tests/desktop_updates_windows.js b/tests/desktop_updates_windows.js
 new file mode 100644
 index 0000000..759549c
@@ -1593,6 +4265,574 @@ index 711bd64..9e7d2f3 100644
      # --version still works cleanly on win32
      with pytest.raises(SystemExit) as exc:
          cli.main(["--version"])
+diff --git a/tests/test_windows_extras.py b/tests/test_windows_extras.py
+new file mode 100644
+index 0000000..fbe03f7
+--- /dev/null
++++ b/tests/test_windows_extras.py
+@@ -0,0 +1,562 @@
++"""The unofficial Windows port's settings additions: Settings -> GitHub, the MCP installer (MCP Registry or GitHub
++repository), the skill installer, the secret store, the model picker's duplicate groups and the dropdown colours.
++
++Network services are faked: the MCP Registry, GitHub's archives and raw files, and MCP servers (in-process)."""
++from __future__ import annotations
++
++import io
++import json
++import os
++import queue
++import stat
++import sys
++import threading
++import time
++import zipfile
++from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
++from pathlib import Path
++
++import pytest
++
++from freehand import jobs, mcp, mcp_install, secretstore, session, skill_install
++from freehand.runtime import auth
++
++ROOT = Path(__file__).resolve().parents[1]
++ANDROID_ZIP = Path(os.environ.get("FREEHAND_TEST_SKILL_ZIP", "/workspace/freehand-skills/android-kotlin-skill.zip"))
++
++
++@pytest.fixture(autouse=True)
++def file_secrets(monkeypatch):
++    monkeypatch.setenv("FREEHAND_SECRET_STORE", "file")
++    mcp_install._cache.clear()
++
++
++def wait(job: jobs.Job, seconds: float = 60) -> dict:
++    end = time.time() + seconds
++    while job.state == "running" and time.time() < end:
++        time.sleep(0.05)
++    return job.view()
++
++
++# ---- the secret store --------------------------------------------------------------------------------------------- #
++def test_secrets_round_trip_in_a_file_only_this_account_reads():
++    secretstore.set_secret("MCP_X_TOKEN", "s3cr3t")
++    assert secretstore.get_secret("MCP_X_TOKEN") == "s3cr3t"
++    assert secretstore.names() == ["MCP_X_TOKEN"]
++    path = auth.home() / "secrets.json"
++    if sys.platform != "win32":
++        assert stat.S_IMODE(path.stat().st_mode) == 0o600
++    secretstore.delete_secret("MCP_X_TOKEN")
++    assert secretstore.get_secret("MCP_X_TOKEN") is None
++    with pytest.raises(secretstore.SecretError):
++        secretstore.set_secret("bad name", "x")
++    with pytest.raises(secretstore.SecretError):
++        secretstore.set_secret("BIG", "x" * 3000)
++
++
++@pytest.mark.skipif(sys.platform != "win32", reason="the Windows Credential Manager")
++def test_secrets_go_to_the_windows_credential_manager(monkeypatch):
++    monkeypatch.delenv("FREEHAND_SECRET_STORE")
++    assert secretstore.where() == "Windows Credential Manager"
++    name = f"FREEHAND_TEST_{os.getpid()}"
++    secretstore.set_secret(name, "värde-1")
++    try:
++        assert secretstore.get_secret(name) == "värde-1"
++        assert name in secretstore.names()
++        assert not (auth.home() / "secrets.json").exists()
++    finally:
++        secretstore.delete_secret(name)
++    assert secretstore.get_secret(name) is None
++
++
++def test_config_names_secrets_and_the_gh_token_which_are_read_only_when_a_server_starts(monkeypatch):
++    from freehand import github
++    secretstore.set_secret("MCP_DOCS_KEY", "k-123")
++    monkeypatch.setattr(github, "token", lambda: "gho_abc")
++    monkeypatch.setenv("PLAIN", "p")
++    assert mcp.expand("Bearer ${secret:MCP_DOCS_KEY}") == "Bearer k-123"
++    assert mcp.expand("Bearer ${gh:token}") == "Bearer gho_abc"
++    assert mcp.expand("${PLAIN}-${MISSING}") == "p-"
++    assert mcp.expand_secrets("--key=${secret:MCP_DOCS_KEY} ${PLAIN}") == "--key=k-123 ${PLAIN}"
++    with pytest.raises(mcp.McpError, match="not saved"):
++        mcp.expand("${secret:NOPE}")
++    monkeypatch.setattr(github, "token", lambda: "")
++    with pytest.raises(mcp.McpError, match="GitHub"):
++        mcp.expand("${gh:token}")
++
++
++# ---- the MCP Registry: from server.json to a command --------------------------------------------------------------- #
++NPM_SERVER = {
++    "name": "com.example/notes", "version": "1.2.0", "description": "Notes.",
++    "repository": {"url": "https://github.com/example/notes-mcp", "source": "github"},
++    "packages": [
++        {"registryType": "npm", "identifier": "notes-mcp", "version": "1.2.0", "transport": {"type": "stdio"},
++         "runtimeArguments": [{"type": "positional", "value": "-y"}],
++         "packageArguments": [{"type": "positional", "valueHint": "folder", "isRequired": True,
++                               "description": "Where the notes are"},
++                              {"type": "named", "name": "--mode", "value": "{mode}",
++                               "variables": {"mode": {"choices": ["read", "write"], "default": "read"}}}],
++         "environmentVariables": [{"name": "NOTES_KEY", "isSecret": True, "isRequired": True,
++                                   "description": "API key"},
++                                  {"name": "NOTES_LOG", "default": "info"}]},
++        {"registryType": "pypi", "identifier": "notes-mcp", "version": "1.2.0", "transport": {"type": "stdio"}},
++        {"registryType": "oci", "identifier": "ghcr.io/example/notes:1.2.0", "transport": {"type": "stdio"},
++         "runtimeArguments": [{"type": "named", "name": "-e", "value": "TOKEN={token}",
++                               "variables": {"token": {"isSecret": True}}}],
++         "environmentVariables": [{"name": "NOTES_KEY", "isSecret": True}]},
++        {"registryType": "nuget", "identifier": "Notes.Mcp", "transport": {"type": "stdio"}},
++        {"registryType": "npm", "identifier": "notes-http", "transport": {"type": "streamable-http",
++                                                                          "url": "http://localhost:{port}/mcp"}},
++    ],
++    "remotes": [
++        {"type": "streamable-http", "url": "https://api.githubcopilot.com/mcp/",
++         "headers": [{"name": "Authorization", "isSecret": True, "description": "Bearer token"}]},
++        {"type": "sse", "url": "https://{tenant}.example.com/sse", "variables": {"tenant": {"description": "Tenant"}},
++         "headers": [{"name": "X-Key", "value": "Key {key}", "variables": {"key": {"isSecret": True}}}]},
++    ]}
++
++
++def test_each_package_and_remote_is_a_way_to_add_the_server_with_what_it_needs():
++    plans = {p["id"]: p for p in mcp_install.plans(NPM_SERVER)}
++    assert [plans[k]["supported"] for k in ("p0", "p1", "p2", "p3", "p4", "r0", "r1")] == \
++        [True, True, True, False, False, True, True]
++    assert "nuget" in plans["p3"]["why"] and "streamable-http" in plans["p4"]["why"]
++    names = [(i["name"], i["required"], i["secret"]) for i in plans["p0"]["inputs"]]
++    assert names == [("folder", True, False), ("mode", False, False), ("NOTES_KEY", True, True),
++                     ("NOTES_LOG", False, False)]
++    assert plans["r0"]["gh_token"] is True and plans["r1"]["transport"] == "sse"
++
++
++def test_npm_becomes_npx_and_a_secret_is_named_never_written():
++    plan = next(p for p in mcp_install.plans(NPM_SERVER) if p["id"] == "p0")
++    values = {"p0.pa0": "C:\\Notes", "p0.env.NOTES_KEY": "key-xyz"}
++    spec, secrets, shown = mcp_install.build("notes", plan, values)
++    assert spec == {"command": "npx", "args": ["-y", "notes-mcp@1.2.0", "C:\\Notes", "--mode", "read"],
++                    "env": {"NOTES_KEY": "${secret:MCP_NOTES_NOTES_KEY}", "NOTES_LOG": "info"}}
++    assert secrets == {"MCP_NOTES_NOTES_KEY": "key-xyz"}
++    assert "key-xyz" not in json.dumps(shown) and "key-xyz" not in json.dumps(spec)
++    assert shown[0].startswith("npx -y notes-mcp@1.2.0 ") and shown[0].endswith("Notes\" --mode read")
++    with pytest.raises(mcp_install.InstallError, match="folder is needed"):
++        mcp_install.build("notes", plan, {"p0.env.NOTES_KEY": "k"})
++    with pytest.raises(mcp_install.InstallError, match="one of"):
++        mcp_install.build("notes", plan, {**values, "p0.pa1.mode": "delete"})
++
++
++def test_pypi_becomes_uvx_and_oci_docker_run_and_an_empty_optional_secret_leaves_its_argument_out():
++    plans = {p["id"]: p for p in mcp_install.plans(NPM_SERVER)}
++    spec, _, _ = mcp_install.build("notes", plans["p1"], {})
++    assert spec == {"command": "uvx", "args": ["notes-mcp==1.2.0"]}
++    spec, secrets, shown = mcp_install.build("notes", plans["p2"], {"p2.env.NOTES_KEY": "k"})
++    assert spec["command"] == "docker" and spec["args"] == ["run", "-i", "--rm", "-e", "NOTES_KEY",
++                                                            "ghcr.io/example/notes:1.2.0"]
++    assert spec["env"] == {"NOTES_KEY": "${secret:MCP_NOTES_NOTES_KEY}"}
++    spec, secrets, _ = mcp_install.build("notes", plans["p2"], {"p2.rt0.token": "t0k"})
++    assert spec["args"][:5] == ["run", "-i", "--rm", "-e", "TOKEN=${secret:MCP_NOTES_TOKEN}"]
++    assert secrets == {"MCP_NOTES_TOKEN": "t0k"}
++    with pytest.raises(mcp_install.InstallError):
++        mcp_install.build("notes", plans["p3"], {})
++
++
++def test_remotes_keep_their_address_headers_and_transport_and_github_can_use_gh():
++    plans = {p["id"]: p for p in mcp_install.plans(NPM_SERVER)}
++    spec, secrets, shown = mcp_install.build("gh", plans["r0"], {"r0.h.Authorization": "${gh:token}"})
++    assert spec == {"url": "https://api.githubcopilot.com/mcp/", "headers": {"Authorization": "${gh:token}"}}
++    assert secrets == {}
++    spec, secrets, shown = mcp_install.build("t", plans["r1"], {"r1.url.tenant": "acme", "r1.h.X-Key.key": "zz"})
++    assert spec == {"url": "https://acme.example.com/sse", "headers": {"X-Key": "Key ${secret:MCP_T_KEY}"},
++                    "transport": "sse"}
++    assert shown == ["https://acme.example.com/sse", "X-Key: Key ${secret:MCP_T_KEY}"]
++    with pytest.raises(mcp_install.InstallError, match="name"):
++        mcp_install.build("bad name!", plans["r0"], {})
++
++
++def test_registry_search_reads_the_v0_list(monkeypatch):
++    asked = []
++
++    def fake_get(url, *a, **k):
++        asked.append(url)
++        return json.dumps({"servers": [{"server": NPM_SERVER, "_meta": {}}], "metadata": {"count": 1}}).encode()
++    monkeypatch.setattr(mcp_install, "_get", fake_get)
++    found = mcp_install.search("notes")
++    assert asked[0].startswith(mcp_install.REGISTRY + "/v0/servers?") and "search=notes" in asked[0]
++    assert found[0]["key"] == "com.example/notes@1.2.0"
++    assert found[0]["kinds"] == ["npm", "nuget", "oci", "pypi", "remote"]
++    info = mcp_install.details(found[0]["key"])
++    assert info["name"] == "notes" and info["plans"][0]["prerequisites"][0]["tool"] == "npx"
++    assert all("_t" not in p for p in info["plans"])
++
++
++def test_a_github_repository_is_looked_up_in_the_registry_first(monkeypatch):
++    monkeypatch.setattr(mcp_install, "_get", lambda url, *a, **k: json.dumps(
++        {"servers": [{"server": NPM_SERVER}, {"server": {**NPM_SERVER, "name": "other/x", "repository": {
++            "url": "https://github.com/someone/else"}}}]}).encode())
++    found = mcp_install.search("https://github.com/Example/notes-mcp")
++    assert [f["name"] for f in found] == ["com.example/notes"] and not found[0]["guessed"]
++
++
++def test_a_repository_the_registry_does_not_know_is_guessed_from_its_files():
++    files = {"package.json": json.dumps({"name": "x-mcp", "bin": {"x-mcp": "index.js"}}),
++             "pyproject.toml": '[project]\nname = "x-mcp"\n[project.scripts]\nx-mcp-server = "x:main"\n'}
++    guess = mcp_install.guess_from_repo("o", "x", fetch=files.get, published=lambda url: False)
++    plans = mcp_install.plans(guess)
++    npm, _, _ = mcp_install.build("x", plans[0], {})
++    uvx, _, _ = mcp_install.build("x", plans[1], {})
++    assert npm == {"command": "npx", "args": ["-y", "github:o/x"]}
++    assert uvx == {"command": "uvx", "args": ["--from", "git+https://github.com/o/x", "x-mcp-server"]}
++    assert guess["guessed"] and "Guessed" in guess["description"]
++    readme = mcp_install.guess_from_repo("o", "y", fetch={"README.md": "Run it:\n\n    uvx y-mcp --flag\n"}.get,
++                                         published=lambda url: False)
++    assert mcp_install.build("y", mcp_install.plans(readme)[0], {})[0] == {"command": "uvx", "args": ["y-mcp"]}
++    published = mcp_install.guess_from_repo("o", "x", fetch=files.get, published=lambda url: True)
++    assert mcp_install.build("x", mcp_install.plans(published)[0], {})[0]["args"] == ["-y", "x-mcp"]
++
++
++# fake MCP servers: streamable HTTP (JSON answers) and the older HTTP+SSE transport
++def _answer(m: dict) -> dict | None:
++    if m.get("method") == "initialize":
++        return {"jsonrpc": "2.0", "id": m["id"], "result": {"protocolVersion": m["params"]["protocolVersion"],
++                "capabilities": {"tools": {}}, "serverInfo": {"name": "fake", "version": "1"}}}
++    if m.get("method") == "tools/list":
++        return {"jsonrpc": "2.0", "id": m["id"], "result": {"tools": [{"name": "lookup"}, {"name": "save"}]}}
++    return None
++
++
++@pytest.fixture()
++def http_server():
++    seen = []
++
++    class Handler(BaseHTTPRequestHandler):
++        def log_message(self, *a):
++            pass
++
++        def do_POST(self):
++            seen.append(dict(self.headers))
++            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
++            reply = _answer(body)
++            data = json.dumps(reply).encode() if reply else b""
++            self.send_response(200 if reply else 202)
++            self.send_header("Content-Type", "application/json")
++            self.send_header("Content-Length", str(len(data)))
++            self.end_headers()
++            self.wfile.write(data)
++    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
++    threading.Thread(target=httpd.serve_forever, daemon=True).start()
++    yield f"http://127.0.0.1:{httpd.server_address[1]}/mcp", seen
++    httpd.shutdown()
++    httpd.server_close()
++
++
++@pytest.fixture()
++def sse_server():
++    outbox: queue.Queue = queue.Queue()
++
++    class Handler(BaseHTTPRequestHandler):
++        protocol_version = "HTTP/1.1"
++
++        def log_message(self, *a):
++            pass
++
++        def do_GET(self):
++            self.send_response(200)
++            self.send_header("Content-Type", "text/event-stream")
++            self.end_headers()
++            self.wfile.write(b"event: endpoint\ndata: /messages?session=1\n\n")
++            self.wfile.flush()
++            while True:
++                item = outbox.get()
++                if item is None:
++                    return
++                self.wfile.write(b"event: message\ndata: " + json.dumps(item).encode() + b"\n\n")
++                self.wfile.flush()
++
++        def do_POST(self):
++            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
++            self.send_response(202)
++            self.send_header("Content-Length", "0")
++            self.end_headers()
++            reply = _answer(body)
++            if reply:
++                outbox.put(reply)
++    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
++    httpd.daemon_threads = True
++    threading.Thread(target=httpd.serve_forever, daemon=True).start()
++    yield f"http://127.0.0.1:{httpd.server_address[1]}/sse"
++    outbox.put(None)
++    httpd.shutdown()
++    httpd.server_close()
++
++
++
++def test_an_sse_server_is_reached(sse_server):
++    with mcp.Client("old", {"url": sse_server, "transport": "sse"}, timeout=10) as client:
++        assert [t["name"] for t in client.tools()] == ["lookup", "save"]
++
++
++def test_installing_saves_the_secret_adds_the_server_and_lists_its_tools(http_server, monkeypatch):
++    url, seen = http_server
++    server = {"name": "com.example/remote", "version": "2.0.0", "remotes": [
++        {"type": "streamable-http", "url": url, "headers": [{"name": "Authorization", "value": "Bearer {key}",
++                                                              "variables": {"key": {"isSecret": True}}}]}]}
++    mcp_install._cache[mcp_install._key(server)] = server
++    key = mcp_install._key(server)
++    view = mcp_install.preview(key, "r0", "remote", {"r0.h.Authorization.key": "sk-live-1"})
++    assert view["shown"] == [url, "Authorization: Bearer ${secret:MCP_REMOTE_KEY}"] and not view["taken"]
++    done = wait(mcp_install.install(key, "r0", "remote", {"r0.h.Authorization.key": "sk-live-1"}))
++    assert done["state"] == "done" and done["result"] == {"ok": True, "name": "remote", "tools": ["lookup", "save"]}
++    assert seen[0]["Authorization"] == "Bearer sk-live-1"            # resolved when called...
++    config = (auth.home() / "config.json").read_text()
++    assert "sk-live-1" not in config and "${secret:MCP_REMOTE_KEY}" in config   # ...never written
++    spec = session.read_settings()["mcp_servers"]["remote"]
++    assert spec["source"] == {"registry": "com.example/remote", "version": "2.0.0"}
++    with pytest.raises(mcp_install.InstallError, match="already"):
++        mcp_install.install(key, "r0", "remote", {"r0.h.Authorization.key": "x"})
++    mcp_install.remove("remote")
++    assert "remote" not in session.read_settings()["mcp_servers"]
++    assert secretstore.get_secret("MCP_REMOTE_KEY") is None
++
++
++def test_a_missing_runtime_is_named_before_anything_is_added(monkeypatch):
++    mcp_install._cache[mcp_install._key(NPM_SERVER)] = NPM_SERVER
++    monkeypatch.setattr(mcp_install.shutil, "which", lambda name, **k: None)
++    with pytest.raises(mcp_install.InstallError, match="Node.js is needed"):
++        mcp_install.install(mcp_install._key(NPM_SERVER), "p1" if False else "p0", "notes",
++                            {"p0.pa0": "x", "p0.env.NOTES_KEY": "k"})
++    assert "notes" not in (session.read_settings().get("mcp_servers") or {})
++
++
++def test_prerequisites_install_with_winget_only_on_windows(monkeypatch):
++    with pytest.raises(mcp_install.InstallError):
++        mcp_install.install_prerequisite("make")
++    if sys.platform != "win32":
++        with pytest.raises(mcp_install.InstallError, match="nodejs.org"):
++            mcp_install.install_prerequisite("npx")
++
++
++# ---- background jobs ----------------------------------------------------------------------------------------------- #
++def test_a_job_shows_a_command_s_lines_and_how_it_ended():
++    job = jobs.run_command("t", [sys.executable, "-c", "import sys; print('one'); print('two\\rthree'); sys.exit(3)"])
++    view = wait(job)
++    assert view["lines"][1:] == ["one", "two", "three"] and view["state"] == "failed" and "3" in view["error"]
++    ok = wait(jobs.run_function("t2", lambda job: {"answer": 42}))
++    assert ok["state"] == "done" and ok["result"] == {"answer": 42}
++
++
++# ---- GitHub -------------------------------------------------------------------------------------------------------- #
++def test_gh_auth_status_is_read_for_the_active_account():
++    text = ("github.com\n  ✓ Logged in to github.com account octo (keyring)\n  - Active account: false\n"
++            "  - Git operations protocol: ssh\n\n  ✓ Logged in to github.com account syba (keyring)\n"
++            "  - Active account: true\n  - Git operations protocol: https\n  - Token: gho_****\n")
++    assert mcp_install is not None
++    from freehand import github
++    assert github.parse_status(text, 0) == {"signed_in": True, "user": "syba", "protocol": "https", "detail": ""}
++    out = github.parse_status("You are not logged into any GitHub hosts. To log in, run: gh auth login\n", 1)
++    assert out["signed_in"] is False and "gh auth login" in out["detail"]
++
++
++def test_the_github_mcp_server_uses_gh_s_token_and_keeps_none(monkeypatch):
++    from freehand import github
++    github.set_mcp(True)
++    spec = session.read_settings()["mcp_servers"]["github"]
++    assert spec == {"url": "https://api.githubcopilot.com/mcp/", "headers": {"Authorization": "Bearer ${gh:token}"},
++                    "managed": "github"}
++    monkeypatch.setattr(github, "find_gh", lambda: None)
++    status = github.status()
++    assert status["mcp"]["enabled"] and status["gh"]["path"] is None and not status["account"]["signed_in"]
++    github.set_mcp(False)
++    assert "github" not in session.read_settings()["mcp_servers"]
++    session.save_setting("mcp_servers", {"github": {"command": "mine"}})
++    with pytest.raises(ValueError, match="another"):
++        github.set_mcp(True)
++    github.set_mcp(False)                                  # a server of the person's own is left alone
++    assert session.read_settings()["mcp_servers"] == {"github": {"command": "mine"}}
++
++
++def test_gh_login_reads_the_one_time_code(monkeypatch, tmp_path):
++    from freehand import github
++    fake = tmp_path / "gh.py"
++    fake.write_text("import sys,time\nprint('! First copy your one-time code: AB12-CD34', flush=True)\n"
++                    "print('Open this URL to continue in your web browser: https://github.com/login/device', "
++                    "flush=True)\nsys.stdin.readline()\nprint('✓ Logged in as syba')\n")
++    monkeypatch.setattr(github, "find_gh", lambda: sys.executable)
++    real = jobs.run_command
++    monkeypatch.setattr(jobs, "run_command", lambda kind, argv, **k: real(kind, [sys.executable, str(fake)], **k))
++    view = wait(github.login())
++    assert view["code"] == "AB12-CD34" and view["url"] == "https://github.com/login/device"
++    assert view["state"] == "done" and "Logged in as syba" in view["lines"][-1]
++
++
++def test_installing_gh_with_winget_is_for_windows():
++    from freehand import github
++    if sys.platform != "win32":
++        with pytest.raises(ValueError, match="cli.github.com"):
++            github.install()
++
++
++# ---- skills -------------------------------------------------------------------------------------------------------- #
++def zip_of(files: dict[str, str], links: tuple[str, ...] = ()) -> bytes:
++    buf = io.BytesIO()
++    with zipfile.ZipFile(buf, "w") as z:
++        for name, text in files.items():
++            z.writestr(name, text)
++        for name in links:
++            info = zipfile.ZipInfo(name)
++            info.external_attr = (stat.S_IFLNK | 0o777) << 16
++            z.writestr(info, "../../etc/passwd")
++    return buf.getvalue()
++
++
++SKILL = "---\nname: {name}\ndescription: {description}\n---\n\nDo it well.\n"
++
++
++@pytest.mark.skipif(not ANDROID_ZIP.exists(), reason="the Android Kotlin skill archive")
++def test_the_android_kotlin_skill_installs_whole_and_is_found_and_removed_whole():
++    got = skill_install.preview("android-kotlin-skill.zip", ANDROID_ZIP.read_bytes())
++    [skill] = got["skills"]
++    assert skill["name"] == "android-kotlin" and not skill["problems"] and skill["count"] == 8
++    assert got["root"] == str(auth.home() / "skills")
++    skill_install.install(got["id"], ["android-kotlin"])
++    folder = auth.home() / "skills" / "android-kotlin"
++    assert (folder / "references" / "gradle-setup.md").is_file() and (folder / "scripts" / "android-env.sh").is_file()
++    assert [s["name"] for s in session.skills(auth.home(), project=False)] == ["android-kotlin"]
++    from freehand import workbench
++    wb = workbench.Workbench.__new__(workbench.Workbench)
++    wb.lock = threading.RLock()
++    listed = wb.get("skills", {})["items"]
++    assert listed[0]["files"] == 8 and listed[0]["folder"] == str(folder)
++    with pytest.raises(workbench.WorkbenchError):
++        wb.post("skill", {"name": "android-kotlin", "remove": True})              # confirmation first
++    wb.post("skill", {"name": "android-kotlin", "remove": True, "confirm": True})
++    assert not folder.exists()
++
++
++def test_a_repository_folder_on_a_branch_with_a_slash_is_read_from_github_s_archive():
++    archive = zip_of({"skills-feature-x/README.md": "hi",
++                      "skills-feature-x/skills/pdf/SKILL.md": SKILL.format(name="pdf", description="PDFs."),
++                      "skills-feature-x/skills/pdf/forms.md": "forms",
++                      "skills-feature-x/skills/docx/SKILL.md": SKILL.format(name="docx", description="Word.")})
++    asked = []
++
++    def download(url):
++        asked.append(url)
++        return archive if url.endswith("/zip/feature%2Fx") else None
++    got = skill_install.preview("https://github.com/o/skills/tree/feature/x/skills/pdf", download=download)
++    assert asked == ["https://codeload.github.com/o/skills/zip/feature",
++                     "https://codeload.github.com/o/skills/zip/feature%2Fx"]
++    assert [(s["name"], s["folder"], s["count"]) for s in got["skills"]] == [("pdf", "skills/pdf", 2)]
++    whole = skill_install.preview("https://github.com/o/skills", download=lambda url: archive)
++    assert sorted(s["name"] for s in whole["skills"]) == ["docx", "pdf"]
++
++
++def test_bad_skills_are_shown_with_what_is_wrong_and_not_installed():
++    archive = zip_of({"a/SKILL.md": SKILL.format(name="Bad Name", description="x"),
++                      "b/SKILL.md": SKILL.format(name="long", description="d" * 501),
++                      "c/SKILL.md": "no front matter",
++                      "d/SKILL.md": SKILL.format(name="ok-1", description="Fine.")})
++    got = skill_install.preview("x.zip", archive)
++    problems = {s["folder"]: s["problems"] for s in got["skills"]}
++    assert "lowercase" in problems["a"][0] and "501" in problems["b"][0]
++    assert "front matter" in problems["c"][0] and problems["d"] == []
++    with pytest.raises(skill_install.SkillError, match="cannot be installed"):
++        skill_install.install(got["id"], ["Bad Name"])
++    skill_install.install(got["id"], ["ok-1"])
++    with pytest.raises(skill_install.SkillError, match="Confirm replacing"):
++        skill_install.install(got["id"], ["ok-1"])
++    skill_install.install(got["id"], ["ok-1"], replace=True)
++    assert (auth.home() / "skills" / "ok-1" / "SKILL.md").is_file()
++
++
++@pytest.mark.parametrize("name", ["../evil/SKILL.md", "x/../../evil.txt", "/abs/SKILL.md", "C:/x/SKILL.md",
++                                  "x\\..\\evil", "x/con.txt"])
++def test_an_archive_that_would_write_outside_its_folder_is_refused(name):
++    archive = zip_of({"x/SKILL.md": SKILL.format(name="x", description="d"), name: "boom"})
++    with pytest.raises(skill_install.SkillError):
++        skill_install.preview("evil.zip", archive)
++    assert not (auth.home() / "evil").exists() and not (auth.home().parent / "evil.txt").exists()
++
++
++def test_an_archive_with_a_link_is_refused():
++    archive = zip_of({"x/SKILL.md": SKILL.format(name="x", description="d")}, links=("x/passwd",))
++    with pytest.raises(skill_install.SkillError, match="link"):
++        skill_install.preview("link.zip", archive)
++
++
++def test_installing_respects_freehand_home(monkeypatch, tmp_path):
++    monkeypatch.setenv("FREEHAND_HOME", str(tmp_path / "elsewhere"))
++    got = skill_install.preview("x.zip", zip_of({"s/SKILL.md": SKILL.format(name="s", description="d")}))
++    skill_install.install(got["id"], ["s"])
++    assert (tmp_path / "elsewhere" / "skills" / "s" / "SKILL.md").is_file()
++
++
++def test_the_settings_api_installs_a_skill_from_an_uploaded_zip():
++    import base64
++    from freehand import workbench
++    blob = zip_of({"s/SKILL.md": SKILL.format(name="s", description="d"), "s/ref.md": "r"})
++    got = workbench.windows_extras_post("skill-preview", {"zip_base64": base64.b64encode(blob).decode(),
++                                                          "filename": "s.zip"})
++    with pytest.raises(workbench.WorkbenchError):
++        workbench.windows_extras_post("skill-install", {"id": got["id"], "names": ["s"]})
++    workbench.windows_extras_post("skill-install", {"id": got["id"], "names": ["s"], "confirm": True})
++    assert (auth.home() / "skills" / "s" / "ref.md").read_text() == "r"
++
++
++# ---- the model picker: one group per service and credential --------------------------------------------------------- #
++def test_an_openai_connection_signed_by_the_chatgpt_sign_in_does_not_repeat_the_chatgpt_group(monkeypatch):
++    """Sam's picker: "ChatGPT" (the sign-in, made default) and "OpenAI" (the first connection, auth automatic, no API
++    key) listed the same models twice, since automatic falls back to the sign-in on OpenAI's own address."""
++    from freehand import connections
++    from freehand.runtime import auth as runtime_auth
++    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
++    monkeypatch.setattr(runtime_auth.Store, "has_login", lambda self: True)
++    settings = {"provider": "openai-responses", "auth": "chatgpt", "active_connection": "c1", "connections": {
++        "current": {"name": "OpenAI", "config": {"provider": "openai-responses"}},
++        "c1": {"name": "ChatGPT", "config": {"provider": "openai-responses", "auth": "chatgpt"}},
++        "c2": {"name": "Anthropic", "config": {"provider": "anthropic"}}}}
++    session.write_settings(settings)
++    items = {i["id"]: i for i in connections.overview()["items"]}
++    assert items["current"].get("same_as") == "c1"
++    assert "same_as" not in items["c2"] and "same_as" not in items["c1"]
++    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")       # with a key of its own it is a different account: shown
++    monkeypatch.setattr(runtime_auth.Store, "has_login", lambda self: False)
++    items = {i["id"]: i for i in connections.overview()["items"]}
++    assert "same_as" not in items["current"]
++
++
++def test_the_model_picker_leaves_out_groups_that_repeat_the_default_list():
++    app = (ROOT / "src" / "freehand" / "web" / "app.js").read_text(encoding="utf-8")
++    assert "item.id !== overview.active && !item.same_as" in app
++
++
++# ---- dropdowns ----------------------------------------------------------------------------------------------------- #
++def test_dropdown_options_get_the_theme_s_opaque_colours():
++    css = (ROOT / "src" / "freehand" / "web" / "app.css").read_text(encoding="utf-8")
++    assert "select option, select optgroup { background-color: var(--raised); color: var(--ink); }" in css
++    for theme in (':root[data-theme="dark"] {', "@media (prefers-color-scheme: dark)"):
++        block = css[css.index(theme):css.index("}", css.index("--raised", css.index(theme)))]
++        assert "--raised: #18181c" in block and "--ink: #ededef" in block      # dark list, light text
++
++
++# ---- the desktop app's start ------------------------------------------------------------------------------------- #
++def test_the_server_the_desktop_app_starts_hides_any_console_it_was_given(monkeypatch, tmp_path):
++    from freehand import cli, daemon
++    from freehand.runtime import oscompat
++    hidden = []
++    monkeypatch.setattr(oscompat, "hide_own_console", lambda: hidden.append(True) or False)
++    monkeypatch.setattr(daemon, "ensure", lambda cwd: {"url": "http://127.0.0.1:1/?token=x"})
++    monkeypatch.setattr(oscompat, "bash_path", lambda: "bash")
++    assert cli.main(["web", "--background"]) == 0
++    assert hidden == [True]
++
++
++def test_hide_own_console_does_nothing_on_posix():
++    from freehand.runtime import oscompat
++    if sys.platform != "win32":
++        assert oscompat.hide_own_console() is False
++
++
++def test_the_desktop_app_starts_the_server_without_a_console_and_has_about_under_help():
++    main = (ROOT / "desktop" / "main.js").read_text(encoding="utf-8")
++    assert "windowsHide: true, detached: true" in main
++    help_menu = main[main.index('{ label: "Help", submenu: ['):]
++    assert 'label: "About Freehand"' in help_menu[:help_menu.index("] },")]
++    win = (ROOT / "desktop" / "electron-builder.win.js").read_text(encoding="utf-8")
++    assert '"windows/about.js"' in win and "THIRD_PARTY_NOTICES.txt" in win
 diff --git a/tests/test_windows_no_console.py b/tests/test_windows_no_console.py
 new file mode 100644
 index 0000000..eb2d1bf

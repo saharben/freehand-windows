@@ -1,0 +1,54 @@
+# Changelog
+
+Changes in the unofficial Windows build. Upstream's own changes are in [FreeHand's changelog](https://github.com/microsoft/FreeHand/blob/main/CHANGELOG.md). Versions are `<upstream>-win.<n>` (see the README).
+
+## [0.1.3-win.2] - 2026-12-09
+
+### Added
+- **Minimize to tray on close**, on by default (Settings → General):
+  - Closing the window hides Freehand to a notification-area icon, with the tooltip "Freehand (Unofficial Windows)".
+  - Click the icon to show the window. Its menu has Show Freehand, Check for Updates… and Quit.
+  - The first time the window is hidden, a one-time notification says Freehand is still running in the tray.
+  - These still quit: Quit, File → Quit, Ctrl+Q, Windows shutting down, and an update's restart and install.
+  - Starting Freehand again shows the hidden window.
+- **Help → About Freehand:**
+  - the build's version and the upstream version, tag and commit
+  - the unofficial-build notice
+  - the repository link
+  - the license and third-party notices
+- **Settings → GitHub:**
+  - detects gh and Git for Windows, with their versions, and installs either with winget after confirmation
+  - signs in with `gh auth login --web` (the one-time code is shown and the browser opens)
+  - shows the account, and offers `gh auth setup-git` and sign out
+  - a switch adds GitHub's MCP server, whose token comes from `gh auth token` each time it's called and is never stored by Freehand
+- **Settings → MCP servers → Add from registry / repo:**
+  - searches the official MCP Registry, or takes a GitHub repository URL (a registry match first, otherwise a guess from its files)
+  - adds npm (`npx`), PyPI (`uvx`), OCI (`docker`) and remote (`streamable-http`, `sse`) servers
+  - shows the exact command and every setting before anything runs
+  - saves secrets in Windows Credential Manager
+  - test-connects the server by listing its tools
+  - offers winget installs of Node.js, uv and Docker
+- **Settings → Skills → Install…:**
+  - installs skills from a GitHub repository, a folder in one, or a .zip
+  - previews the skills and checks their front matter
+  - installs each skill's whole folder
+  - refuses archives with path traversal or links
+- **MCP config references:**
+  - `${secret:NAME}` (Credential Manager) and `${gh:token}` are resolved when a server starts, and never written to `config.json`
+  - the MCP client speaks the older HTTP+SSE transport (`"transport": "sse"`)
+- **CI:** the installer smoke test watches two ordinary app starts and fails if a console window appears.
+
+### Fixed
+- **A cmd window could flash when the app started.**
+  - The server launcher now starts with no console at all (`DETACHED_PROCESS`).
+  - The background server hides any console it's given.
+- **The new-session model picker listed the same models twice** ("ChatGPT" and "OpenAI").
+  - Cause: a keyless legacy OpenAI connection falls back to the ChatGPT sign-in.
+  - A connection that matches the default one's service, credentials and models is no longer shown as a group.
+- **Dropdown lists in Settings were unreadable in the dark theme** (light text on Windows' white list). Their options now get the theme's colours.
+- **Removing a skill** now deletes its whole folder (after confirmation), not just `SKILL.md`.
+
+## [0.1.3-win.1] - 2026-12-09
+
+### Added
+- First native Windows x64 build of FreeHand v0.1.3: the CLI, the background server and the desktop app, without WSL, updating from this repository's releases.

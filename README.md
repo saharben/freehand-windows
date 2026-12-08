@@ -15,6 +15,72 @@ Report problems here, not to the FreeHand project.
 
 Sessions, settings and credentials are kept in `%USERPROFILE%\.freehand`. The app's own state lives in `%APPDATA%\Freehand (Unofficial Windows)`.
 
+## What the Windows build adds
+
+These are in the Windows build only; macOS and Linux are unchanged.
+
+### Minimize to tray on close (Settings → General)
+**On by default.** Closing the window hides Freehand to an icon in the notification area instead of quitting, so running tasks carry on.
+- **Click the icon** to bring the window back. Its menu has **Show Freehand**, **Check for Updates…** and **Quit**.
+- **The first time** the window is hidden, a notification says Freehand is still running in the tray. It's shown once.
+- **Real quits still quit:** Quit in the tray menu, **File → Quit**, **Ctrl+Q**, Windows shutting down or signing out, and *Restart and install* for an update.
+- **Starting Freehand again** while it's in the tray shows the hidden window.
+- To quit on close instead, turn off **Settings → General → Minimize to tray on close**. The setting is kept with the app's other desktop preferences in `%APPDATA%\Freehand (Unofficial Windows)\state.json` (`minimizeToTray`).
+
+### Help → About Freehand
+Shows:
+- the build's version (`<upstream>-win.<n>`) and the upstream tag and commit it was built from
+- the "Unofficial Windows build, not affiliated with Microsoft" notice
+- this repository's link
+- buttons for the license and notices (`NOTICE-UNOFFICIAL.txt`) and the third-party notices (`THIRD_PARTY_NOTICES.txt`, `LICENSES.chromium.html`), all installed next to the app
+
+### Settings → GitHub
+- **Tools:** whether the GitHub CLI (`gh`) and Git for Windows are installed, with their versions. When one is missing, **Install with winget…** shows the exact `winget install` command, asks you to confirm, then runs it hidden and shows its progress.
+- **Sign in:** **Sign in with GitHub** runs `gh auth login --web --git-protocol https`. The one-time code appears in Settings (with **Copy code**), and github.com/login/device opens in your browser. Once you're signed in, Settings shows the account and offers **Set up Git credentials** (`gh auth setup-git`) and **Sign out…**.
+- **GitHub's MCP server:** the **Add GitHub MCP server** switch adds `https://api.githubcopilot.com/mcp/` as the MCP server `github`. Its token is **never stored by Freehand**: the config says `"Authorization": "Bearer ${gh:token}"`, and Freehand asks `gh auth token` for it each time the server is called. gh keeps the token in Windows Credential Manager.
+
+### Settings → MCP servers → Add from registry / repo
+1. **Find the server.** Search the official [MCP Registry](https://registry.modelcontextprotocol.io) (its `v0` API), or paste a GitHub repository URL. A repository is looked up in the registry first. If it isn't listed, Freehand guesses a command from its `package.json` `bin`, its `pyproject.toml` scripts or a hint in its README, and labels the result *guessed*.
+2. **Pick how to run it**, from the server's `server.json`:
+
+   | Source | Runs as |
+   |---|---|
+   | npm | `npx -y <package>@<version>` |
+   | PyPI | `uvx <package>==<version>` |
+   | OCI image | `docker run -i --rm <image>` |
+   | Remote | `streamable-http` or `sse`, with its headers |
+
+   Other kinds (NuGet, MCPB, packages that are HTTP servers themselves) are listed but can't be picked.
+3. **Fill in its settings.** Each environment variable, argument and header shows its description. Missing runtimes (Node.js, uv, Docker) are named, with an **Install with winget…** button.
+4. **Review and add.** Nothing runs until you confirm the exact command, the source repository and where secrets go. Freehand then adds the server to `mcp_servers` in `%USERPROFILE%\.freehand\config.json` and test-connects it by listing its tools.
+
+**Where secrets go:** values marked secret are saved in **Windows Credential Manager** as generic credentials named `Freehand/<NAME>`. You can see them under *Control Panel → Credential Manager → Windows Credentials*. `config.json` only holds a reference, `${secret:<NAME>}`, which is read when the server starts. Removing the server removes its secrets. Elsewhere, or with `FREEHAND_SECRET_STORE=file`, secrets go to `%USERPROFILE%\.freehand\secrets.json`, readable only by your account.
+
+**Config references** you can also write by hand in `config.json`:
+
+| Reference | Value |
+|---|---|
+| `${NAME}` | the environment variable, as before |
+| `${secret:NAME}` | a secret saved by the installer |
+| `${gh:token}` | `gh auth token`, asked for each time |
+
+An `sse` remote is written with `"transport": "sse"`. The Windows build's MCP client speaks the older HTTP+SSE transport as well as stdio and streamable HTTP.
+
+### Settings → Skills → Install…
+- **Sources:** a GitHub repository (`https://github.com/<owner>/<repo>`), a folder in one (`…/tree/<branch>/<path>`), or a local `.zip`.
+- **Preview:** every folder with a `SKILL.md` is a skill. Its front matter needs a `name` (lowercase letters, digits, `-` and `_`, at most 40 characters) and a `description` of at most 500 characters. The preview shows each skill, its file count and size, and anything wrong with it.
+- **Install:** each skill is installed **whole**, with its references and scripts, into `%USERPROFILE%\.freehand\skills\<name>` (or `%FREEHAND_HOME%\skills\<name>`). Replacing an installed skill needs confirmation.
+- **Refused archives:** ones with absolute paths, `..`, reserved Windows names or links, and ones too large to unpack (40 MB archive, 200 MB or 5,000 files unpacked).
+- **Remove:** removing a skill deletes its whole folder, after confirmation.
+
+### Fixes
+- **No cmd window flashes at start:**
+  - The desktop app starts the server launcher with no console at all (`DETACHED_PROCESS`).
+  - The background server hides any console it's given.
+  - The CI smoke test watches two ordinary starts of the installed app and fails if any console window appears.
+- **The model picker no longer lists the same models twice.** Upstream shows each saved connection as a group. A legacy "OpenAI" connection with no API key falls back to the ChatGPT sign-in, so it listed the same models as the "ChatGPT" connection. A connection that reaches the same service with the same credentials and models as the default one is no longer shown as a group.
+- **Dropdown lists in Settings are readable in dark and light themes.** The options get the theme's opaque colours. Windows painted the open list white, behind the dark theme's light text.
+
 ## Updates
 
 **Where updates come from:** only this repository's releases. The app never reads Microsoft's release feeds (`latest-mac.yml`, `latest-linux.yml`). On Windows it reads `latest.yml`, and only from the release it picked here.
@@ -50,7 +116,7 @@ Build metadata (`+win.1`) would be ignored by SemVer precedence, and an invented
 
 | Workflow | Trigger | What it does |
 |---|---|---|
-| [`build.yml`](.github/workflows/build.yml) | Manual (upstream tag, default `latest`); called by `release.yml` | On `windows-latest`, it does the following, but never publishes: <ol><li>Clones `microsoft/FreeHand` at the tag and applies `patches/freehand-windows-native.patch`.</li><li>Runs the required tests (the Windows port tests and the updater tests), and upstream's whole Python suite for information.</li><li>Freezes the CLI (PyInstaller) and builds the NSIS installer with `--publish never`.</li><li>Verifies `latest.yml` against the installer.</li><li>Smoke-tests a silent install: `freehand.exe --version`, the background server (`/api/ping`, `/api/shutdown`), the desktop app's own smoke check, then a silent uninstall.</li><li>Uploads the files and logs.</li></ol> |
+| [`build.yml`](.github/workflows/build.yml) | Manual (upstream tag, default `latest`); called by `release.yml` | On `windows-latest`, it does the following, but never publishes: <ol><li>Clones `microsoft/FreeHand` at the tag and applies `patches/freehand-windows-native.patch`.</li><li>Runs the required tests (the Windows port tests and the updater tests), and upstream's whole Python suite for information.</li><li>Freezes the CLI (PyInstaller) and builds the NSIS installer with `--publish never`.</li><li>Verifies `latest.yml` against the installer.</li><li>Smoke-tests a silent install: `freehand.exe --version`, the background server (`/api/ping`, `/api/shutdown`), the desktop app's own smoke check, two ordinary starts watched for console windows (`scripts/Watch-ConsoleWindows.ps1`), then a silent uninstall.</li><li>Uploads the files and logs.</li></ol> |
 | [`release.yml`](.github/workflows/release.yml) | Manual; called by `watch-upstream.yml` | Runs `build.yml`, verifies again, then publishes the release `v<version>` (not a prerelease, marked latest). It uploads the installer, its `.blockmap`, `latest.yml` and `SHA256SUMS.txt`. |
 | [`watch-upstream.yml`](.github/workflows/watch-upstream.yml) | Daily at 04:17 UTC, and manually | Looks up FreeHand's newest release. If no release here was built from it, it runs `release.yml`. If the patch no longer applies, or a test or the build fails, nothing is released, and one issue (label `upstream-build-failure`) is opened or updated with the log tails. |
 
@@ -89,7 +155,10 @@ To smoke-test the result on a throwaway machine, run `scripts\Test-Installer.ps1
   - `freehand.exe` and `electron-builder.win.js` (its own appId and product name; NSIS x64; `publish` → this repository).
   - The updater reads this repository's releases.
   - `bundle-cli.py` freezes the CLI on Windows.
-- **Tests:** `tests/test_windows_port.py`, `tests/test_windows_no_console.py` and `tests/desktop_updates_windows.js`.
+- **Settings additions:** `github.py`, `mcp_install.py`, `skill_install.py`, `secretstore.py` and `jobs.py` (background installs and sign-ins), panels in `web/workbench.js`, and `desktop/windows/about.js` and `desktop/windows/tray.js`.
+- **Tests:**
+  - Python: `tests/test_windows_port.py`, `tests/test_windows_no_console.py` and `tests/test_windows_extras.py`.
+  - Node: `tests/desktop_updates_windows.js`, `tests/desktop_about_windows.js` and `tests/desktop_tray_windows.js`.
 
 macOS and Linux behaviour is unchanged. With the patch applied, upstream's suite on Linux has no new failures.
 
@@ -99,6 +168,11 @@ macOS and Linux behaviour is unchanged. With the patch applied, upstream's suite
 - Persistent MCP servers restart on every call, because Windows Python has no `AF_UNIX`.
 - You can't paste a clipboard image in the terminal UI.
 - The terminal colour theme can't detect the background colour.
+- **The MCP installer runs servers locally:**
+  - It shows the exact command and asks before it runs. Still, `npx`, `uvx` and `docker` download and run the server's code: add only servers you trust.
+  - Only stdio packages and remotes are supported.
+  - A command guessed from a repository may need editing.
+- **winget installs may need you:** Windows can ask for permission, and a tool installed meanwhile may need Freehand restarted before its new PATH is seen.
 - Nothing is code-signed. SmartScreen and some antivirus tools may flag the installer or the PyInstaller binary.
 
 ## Uninstall

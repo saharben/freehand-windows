@@ -3,7 +3,8 @@
 <#
 .SYNOPSIS
   Smoke-tests a built installer: silent per-user install, freehand.exe --version, the background server (ping and
-  shutdown), the desktop app's own smoke check, then a silent uninstall. For CI runners and throwaway machines.
+  shutdown), the desktop app's own smoke check, two ordinary starts of the app watched for console windows (a cmd
+  window must never flash), then a silent uninstall. For CI runners and throwaway machines.
 #>
 [CmdletBinding()]
 param([Parameter(Mandatory = $true)] [string] $Installer)
@@ -29,9 +30,14 @@ $app = Get-ChildItem (Join-Path $env:LOCALAPPDATA "Programs") -Recurse -Filter "
 if (-not $app) { throw "The app was not installed under %LOCALAPPDATA%\Programs" }
 $dir = $app.DirectoryName
 Write-Host "Installed in $dir"
-foreach ($f in @("LICENSE.txt", "NOTICE-UNOFFICIAL.txt", "resources\app-update.yml", "resources\freehand\freehand.exe")) {
+foreach ($f in @("LICENSE.txt", "NOTICE-UNOFFICIAL.txt", "THIRD_PARTY_NOTICES.txt", "LICENSES.chromium.html",
+                  "resources\app-update.yml", "resources\freehand\freehand.exe", "resources\app.asar")) {
   if (-not (Test-Path (Join-Path $dir $f))) { throw "Missing installed file: $f" }
 }
+# Help -> About Freehand and minimize to tray are in the app (the archive's header lists its files)
+$asar = [System.IO.File]::ReadAllBytes((Join-Path $dir "resources\app.asar"))
+$header = [System.Text.Encoding]::UTF8.GetString($asar, 0, [Math]::Min($asar.Length, 4MB))
+foreach ($f in @('"about.js"', '"tray.js"')) { if (-not $header.Contains($f)) { throw "app.asar lacks windows/$f" } }
 $feed = Get-Content -Raw (Join-Path $dir "resources\app-update.yml")
 if ($feed -notmatch "owner: saharben" -or $feed -notmatch "repo: freehand-windows") { throw "app-update.yml points elsewhere:`n$feed" }
 
@@ -63,6 +69,21 @@ $code = WaitProcess $app.FullName @() 180 @{ FREEHAND_DESKTOP_SMOKE = "1"; FREEH
 Write-Host "app smoke exit code: $code"
 if ($code -ne 0) { throw "The desktop app's smoke check failed ($code)" }
 Get-Process -Name freehand -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+
+# Started as a shortcut starts it, the app must not show a console window, neither while it starts a new background
+# server (round 1) nor when it finds that one running (round 2). Watch-ConsoleWindows.ps1 sees a window that flashes.
+Write-Host "==> No console window when the app starts"
+$watch = Join-Path $PSScriptRoot "Watch-ConsoleWindows.ps1"
+$watchLogs = Join-Path (Get-Location) "out\logs\console-watch"
+foreach ($round in 1..2) {
+  & $watch -File $app.FullName -Seconds 30 -OutDir (Join-Path $watchLogs "start-$round")
+  $watched = $LASTEXITCODE
+  Get-Process -Name $name -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  Start-Sleep -Seconds 2
+  if ($watched -ne 0) { throw "A console window appeared while the app started (round $round)" }
+}
+Get-Process -Name freehand -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Start-Sleep -Seconds 2
 
 Write-Host "==> Silent uninstall"
 $uninstaller = Get-ChildItem $dir -Filter "Uninstall*.exe" | Select-Object -First 1

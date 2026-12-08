@@ -73,6 +73,9 @@ jobs:
           - The installer is not code-signed: Windows SmartScreen shows "Windows protected your PC". Choose **More info**, then **Run anyway**.
           - Installed copies offer this update from **Help → Check for Updates…** and shortly after starting; they ask before downloading and again before installing.
           NOTES
+          # this version's entry in CHANGELOG.md, when it has one
+          changes=$(awk -v v="## [$VERSION]" 'index($0, v) == 1 { on = 1; next } on && /^## \[/ { exit } on' CHANGELOG.md 2>/dev/null || true)
+          if [ -n "${changes//[[:space:]]/}" ]; then printf '\n## Changes\n%s\n' "$changes" >> notes.md; fi
           gh release create "$tag" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "Freehand (Unofficial Windows) $VERSION" --notes-file notes.md --latest \
             "release-files/$exe" "release-files/$exe.blockmap" release-files/latest.yml release-files/SHA256SUMS.txt
