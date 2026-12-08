@@ -82,6 +82,33 @@ foreach ($round in 1..2) {
   Start-Sleep -Seconds 2
   if ($watched -ne 0) { throw "A console window appeared while the app started (round $round)" }
 }
+
+# Minimize to tray on close is on by default: closing the window hides it and the app keeps running; starting the
+# app again shows the window (the single-instance handoff); the one-time tray notice is recorded.
+Write-Host "==> Closing the window hides it to the tray; starting again shows it"
+function MainWindow([int] $Seconds) {
+  $deadline = (Get-Date).AddSeconds($Seconds)
+  do {
+    $found = Get-Process -Name $name -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+    if ($found) { return $found }
+    Start-Sleep -Milliseconds 500
+  } while ((Get-Date) -lt $deadline)
+  return $null
+}
+Start-Process -FilePath $app.FullName | Out-Null
+$main = MainWindow 60
+if (-not $main) { throw "The app's window did not appear" }
+Start-Sleep -Seconds 3
+[void]$main.CloseMainWindow()
+Start-Sleep -Seconds 4
+if (-not (Get-Process -Name $name -ErrorAction SilentlyContinue)) { throw "Closing the window quit the app instead of hiding it to the tray" }
+if (MainWindow 1) { throw "The window is still visible after closing it" }
+$state = Get-Content -Raw (Join-Path $env:APPDATA "$name\state.json") | ConvertFrom-Json
+if (-not $state.trayNoticeShown) { throw "The one-time tray notice was not recorded" }
+Start-Process -FilePath $app.FullName | Out-Null
+if (-not (MainWindow 30)) { throw "Starting the app again did not show its hidden window" }
+Write-Host "Hidden to the tray, and shown again by a second start."
+Get-Process -Name $name -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Get-Process -Name freehand -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 2
 
