@@ -59,8 +59,9 @@ jobs:
             echo "::error::Release $tag already exists"; exit 1
           fi
           exe="Freehand-Unofficial-Windows-$VERSION-x64-Setup.exe"
-          sha=$(awk -v f="$exe" '$2 == f { print $1 }' release-files/SHA256SUMS.txt)
-          commit=$(sed -n 's/^upstream_commit=//p' release-files/BUILD-INFO.txt)
+          sha=$(awk -v f="$exe" '{ sub(/\r$/, "") } $2 == f || $2 == "*" f { print $1 }' release-files/SHA256SUMS.txt)
+          test -n "$sha" || { echo "::error::no SHA-256 for $exe"; exit 1; }
+          commit=$(sed -n 's/^upstream_commit=//p' release-files/BUILD-INFO.txt | tr -d '\r')
           cat > notes.md <<NOTES
           **Unofficial community build. Not affiliated with, sponsored or endorsed by Microsoft. FreeHand is Microsoft's project.**
 
