@@ -1,0 +1,78 @@
+# Builds an upstream FreeHand tag and publishes it as a GitHub release of this repository: the installer, its
+# .blockmap, latest.yml (what the app's updater reads) and SHA256SUMS.txt. Releases are not marked prerelease, so the
+# app's updater and GitHub's "latest release" both see them.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      upstream_tag:
+        description: "microsoft/FreeHand tag to build and release (latest: its newest release)"
+        default: latest
+        required: true
+  workflow_call:
+    inputs:
+      upstream_tag:
+        type: string
+        default: latest
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    uses: ./.github/workflows/build.yml
+    with:
+      upstream_tag: ${{ inputs.upstream_tag }}
+    permissions:
+      contents: read
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      UPSTREAM_TAG: ${{ needs.build.outputs.upstream_tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: installer
+          path: release-files
+      - name: Verify before publishing
+        run: node scripts/verify-release.js release-files "$VERSION"
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::Release $tag already exists"; exit 1
+          fi
+          exe="Freehand-Unofficial-Windows-$VERSION-x64-Setup.exe"
+          sha=$(awk -v f="$exe" '$2 == f { print $1 }' release-files/SHA256SUMS.txt)
+          commit=$(sed -n 's/^upstream_commit=//p' release-files/BUILD-INFO.txt)
+          cat > notes.md <<NOTES
+          **Unofficial community build. Not affiliated with, sponsored or endorsed by Microsoft. FreeHand is Microsoft's project.**
+
+          Native Windows x64 build of [microsoft/FreeHand $UPSTREAM_TAG](https://github.com/microsoft/FreeHand/releases/tag/$UPSTREAM_TAG) (upstream commit \`$commit\`) with this repository's Windows port patch.
+
+          - Installer: \`$exe\`
+          - SHA-256: \`$sha\`
+          - Requires [Git for Windows](https://gitforwindows.org/).
+          - The installer is not code-signed: Windows SmartScreen shows "Windows protected your PC". Choose **More info**, then **Run anyway**.
+          - Installed copies offer this update from **Help → Check for Updates…** and shortly after starting; they ask before downloading and again before installing.
+          NOTES
+          gh release create "$tag" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Freehand (Unofficial Windows) $VERSION" --notes-file notes.md --latest \
+            "release-files/$exe" "release-files/$exe.blockmap" release-files/latest.yml release-files/SHA256SUMS.txt
+          echo "Published [$tag](https://github.com/$GITHUB_REPOSITORY/releases/tag/$tag)" >> "$GITHUB_STEP_SUMMARY"

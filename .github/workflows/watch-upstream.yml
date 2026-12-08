@@ -1,0 +1,105 @@
+# Daily: if microsoft/FreeHand has a newer release than any we built, build and release it with the patch. If the
+# patch no longer applies or the tests fail, nothing is released and one issue here tracks it.
+name: Watch upstream
+
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+    inputs:
+      upstream_tag:
+        description: "Check this tag instead of upstream's newest release"
+        default: ""
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: watch-upstream
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      upstream_tag: ${{ steps.check.outputs.upstream_tag }}
+      new: ${{ steps.check.outputs.new }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.upstream_tag }}
+        run: |
+          set -euo pipefail
+          tag="${INPUT_TAG:-}"
+          if [ -z "$tag" ]; then
+            tag=$(gh api 'repos/microsoft/FreeHand/releases?per_page=30' --jq '[.[] | select(.draft | not)][0].tag_name')
+          fi
+          if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then echo "::error::Bad upstream tag: $tag"; exit 1; fi
+          new=true
+          for ours in $(gh release list -R "$GITHUB_REPOSITORY" --limit 500 --json tagName --jq '.[].tagName'); do
+            if [ "$(node scripts/next-version.js --upstream-of "$ours" || true)" = "$tag" ]; then new=false; fi
+          done
+          echo "upstream_tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "new=$new" >> "$GITHUB_OUTPUT"
+          echo "Upstream $tag: $([ "$new" = true ] && echo 'not built yet, building' || echo 'already released here')" >> "$GITHUB_STEP_SUMMARY"
+
+  release:
+    needs: check
+    if: needs.check.outputs.new == 'true'
+    uses: ./.github/workflows/release.yml
+    with:
+      upstream_tag: ${{ needs.check.outputs.upstream_tag }}
+    permissions:
+      contents: write
+
+  report:
+    needs: [check, release]
+    if: always() && needs.check.outputs.new == 'true' && needs.release.result != 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: build-logs
+          path: logs
+      - name: Open or update the tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check.outputs.upstream_tag }}
+          RESULT: ${{ needs.release.result }}
+        run: |
+          set -euo pipefail
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          {
+            echo "The Windows build of upstream **$TAG** did not release (result: \`$RESULT\`). Nothing was published."
+            echo
+            echo "Run: $run_url"
+            echo
+            for f in patch-apply.log tests-required.log bundle-cli.log electron-builder.log; do
+              if [ -s "logs/$f" ]; then
+                echo "<details><summary>$f (last 80 lines)</summary>"; echo; echo '```'
+                tail -n 80 "logs/$f" | cut -c1-300; echo '```'; echo "</details>"; echo
+              fi
+            done
+            echo "_Updated automatically by watch-upstream.yml. Fix the patch, then run **Watch upstream** again._"
+          } > body.md
+          gh label create upstream-build-failure -R "$GITHUB_REPOSITORY" --color B60205 \
+            --description "The Windows patch or build failed for a new upstream release" 2>/dev/null || true
+          number=$(gh issue list -R "$GITHUB_REPOSITORY" --label upstream-build-failure --state open --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            gh issue edit "$number" -R "$GITHUB_REPOSITORY" --title "Windows build failed for upstream $TAG" --body-file body.md
+            gh issue comment "$number" -R "$GITHUB_REPOSITORY" --body "Failed again for $TAG: $run_url"
+          else
+            gh issue create -R "$GITHUB_REPOSITORY" --title "Windows build failed for upstream $TAG" \
+              --label upstream-build-failure --body-file body.md
+          fi

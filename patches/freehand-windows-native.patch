@@ -1,0 +1,2331 @@
+diff --git a/.gitignore b/.gitignore
+index 459835c..48d9476 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -16,4 +16,5 @@ node_modules/
+ 
+ # Self-contained desktop CLI build output
+ /desktop/runtime/
++/desktop/release-win/
+ /desktop/.pyinstaller/
+diff --git a/desktop/electron-builder.win.js b/desktop/electron-builder.win.js
+new file mode 100644
+index 0000000..49a57e8
+--- /dev/null
++++ b/desktop/electron-builder.win.js
+@@ -0,0 +1,51 @@
++// UNOFFICIAL Windows x64 build of the desktop app: `npx electron-builder --config electron-builder.win.js --win`.
++// Not a Microsoft build. A different appId and product name keep it apart from any future official Windows build.
++// It updates from its own GitHub releases (saharben/freehand-windows), never from Microsoft's: updates.js reads
++// freehandUpdateRepo below, and on Windows electron-updater only ever reads latest.yml from that repository.
++// FREEHAND_WIN_VERSION sets the version (<upstream>-win.<n>, see the repository's README); builds never publish
++// (`--publish never`): a separate release job uploads the installer, its .blockmap and latest.yml.
++const base = require("./package.json").build;
++const NAME = "Freehand (Unofficial Windows)";
++const OWNER = process.env.FREEHAND_WIN_OWNER || "saharben";
++const REPO = process.env.FREEHAND_WIN_REPO || "freehand-windows";
++const VERSION = process.env.FREEHAND_WIN_VERSION;
++if (VERSION !== undefined && !/^\d+\.\d+\.\d+-(?:[0-9A-Za-z.-]+\.)?win\.\d+$/.test(VERSION)) {
++  throw new Error(`FREEHAND_WIN_VERSION must look like 0.1.3-win.1, not ${VERSION}`);
++}
++
++module.exports = {
++  ...base,
++  appId: "io.github.saharben.freehand-windows",
++  productName: NAME,
++  mac: undefined,
++  linux: undefined,
++  // electron-builder writes app-update.yml (resources) and latest.yml (next to the installer) from this
++  publish: [{ provider: "github", owner: OWNER, repo: REPO, releaseType: "release" }],
++  extraMetadata: { productName: NAME, freehandUnofficialWindows: true, freehandUpdateRepo: `${OWNER}/${REPO}`,
++                   ...(VERSION ? { version: VERSION } : {}) },
++  files: base.files.filter((name) => name !== "build/icon-mac.png"),
++  extraResources: [{ from: "runtime/freehand", to: "freehand", filter: ["**/*"] }],
++  extraFiles: [
++    { from: "../LICENSE", to: "LICENSE.txt" },
++    { from: "windows/NOTICE-UNOFFICIAL.txt", to: "NOTICE-UNOFFICIAL.txt" },
++  ],
++  directories: { output: "release-win" },
++  win: {
++    target: [{ target: "nsis", arch: ["x64"] }],
++    icon: "build/icon.png",
++    artifactName: "Freehand-Unofficial-Windows-${version}-x64-Setup.${ext}",
++    // a -win.<n> version must still get latest.yml, the file the app asks for, not win.yml
++    detectUpdateChannel: false,
++    // no publisherName: the build is unsigned, so electron-updater skips its Authenticode check and relies on the
++    // SHA-512 in latest.yml
++  },
++  nsis: {
++    oneClick: false,
++    perMachine: false,
++    allowToChangeInstallationDirectory: true,
++    license: "windows/NOTICE-UNOFFICIAL.txt",
++    shortcutName: NAME,
++    uninstallDisplayName: NAME,
++    deleteAppDataOnUninstall: false,
++  },
++};
+diff --git a/desktop/main.js b/desktop/main.js
+index be5b3ff..5617310 100644
+--- a/desktop/main.js
++++ b/desktop/main.js
+@@ -19,6 +19,8 @@ const SMOKE = process.env.FREEHAND_DESKTOP_SMOKE === "1";   // load the page, re
+ const recovery = require("./recovery");
+ const { createNotices } = require("./notice");
+ const INSTALL = "curl -LsSf https://raw.githubusercontent.com/microsoft/FreeHand/main/install.sh | sh";
++// The unofficial Windows build (desktop/windows/): a native CLI (freehand.exe); it updates from its own releases.
++const WINDOWS = process.platform === "win32";
+ let win = null;
+ let unseenTurns = 0;
+ let serviceBin = null, restarting = null, serviceStale = false;
+@@ -29,19 +31,20 @@ let allowedOrigin = null;                             // updated whenever keepSe
+ // looked at too. FREEHAND_BIN names the command outright.
+ function findFreehand() {
+   if (process.env.FREEHAND_BIN) return process.env.FREEHAND_BIN;
++  const CLI = process.platform === "win32" ? "freehand.exe" : "freehand";   // the unofficial Windows build
+   if (!app.isPackaged) {
+     const local = path.join(__dirname, "..", ".venv", process.platform === "win32" ? "Scripts" : "bin",
+       process.platform === "win32" ? "freehand.exe" : "freehand");
+     try { fs.accessSync(local, fs.constants.X_OK); return local; } catch { /* use the installed CLI */ }
+   }
+-  const bundled = path.join(process.resourcesPath || __dirname, "freehand", "freehand");
++  const bundled = path.join(process.resourcesPath || __dirname, "freehand", CLI);
+   try { fs.accessSync(bundled, fs.constants.X_OK); return bundled; } catch { /* development checkout */ }
+   const chosen = readState().cli;
+   if (chosen) { try { fs.accessSync(chosen, fs.constants.X_OK); return chosen; } catch { /* moved */ } }
+   const dirs = [...(process.env.PATH || "").split(path.delimiter), path.join(os.homedir(), ".local", "bin"),
+                 "/opt/homebrew/bin", "/usr/local/bin"];
+   for (const dir of dirs) {
+-    const candidate = path.join(dir, "freehand");
++    const candidate = path.join(dir, CLI);
+     try {
+       fs.accessSync(candidate, fs.constants.X_OK);
+       return candidate;
+@@ -91,7 +94,8 @@ const rememberFolder = (folder) => { if (folder === null || isFolder(folder)) re
+ function startServer(bin) {
+   return new Promise((resolve, reject) => {
+     let out = "", err = "";
+-    const run = spawn(bin, ["web", "--background"], { cwd: lastFolder(), stdio: ["ignore", "pipe", "pipe"] });
++    const run = spawn(bin, ["web", "--background"], { cwd: lastFolder(), stdio: ["ignore", "pipe", "pipe"],
++      ...(WINDOWS ? { windowsHide: true, env: { ...process.env, PYTHONUTF8: "1" } } : {}) });
+     const timer = setTimeout(() => { run.kill();
+       reject(new Error("Local service startup timed out (45 seconds).")); }, 45000);
+     run.on("error", (error) => { clearTimeout(timer); reject(error); });
+diff --git a/desktop/scripts/bundle-cli.py b/desktop/scripts/bundle-cli.py
+new file mode 100644
+index 0000000..255431c
+--- /dev/null
++++ b/desktop/scripts/bundle-cli.py
+@@ -0,0 +1,45 @@
++#!/usr/bin/env python3
++"""Freeze the Freehand CLI into desktop/runtime/freehand with PyInstaller, on any OS (the cross-platform twin of
++bundle-cli.sh, written for the unofficial Windows build). Run it on the target OS and architecture: PyInstaller does
++not cross-compile. Never copy a developer's home, settings or credentials into the bundle.
++
++    uv run --with pyinstaller python desktop/scripts/bundle-cli.py
++"""
++from __future__ import annotations
++
++import os
++import subprocess
++import sys
++import tempfile
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parents[2]
++DESKTOP = ROOT / "desktop"
++
++
++def pyinstaller_args(platform: str = sys.platform) -> list[str]:
++    args = ["--noconfirm", "--clean", "--onedir", "--name", "freehand",
++            "--distpath", str(DESKTOP / "runtime"), "--workpath", str(DESKTOP / ".pyinstaller"),
++            "--specpath", str(DESKTOP / ".pyinstaller"),
++            "--collect-all", "freehand", "--collect-all", "anthropic", "--collect-all", "prompt_toolkit",
++            "--collect-all", "rich", "--hidden-import", "freehand.terminal_child", "--hidden-import", "freehand.__main__"]
++    if platform == "win32":
++        # ConPTY terminals (pywinpty's DLLs and OpenConsole.exe), and Python's UTF-8 mode: Freehand's files are UTF-8
++        args += ["--collect-all", "winpty", "--hidden-import", "freehand.terminals_win",
++                 "--python-option", "X utf8", "--console"]
++    return args + [str(DESKTOP / "bundle_entry.py")]
++
++
++def main() -> int:
++    os.chdir(ROOT)
++    subprocess.run([sys.executable, "-m", "PyInstaller", *pyinstaller_args()], check=True)
++    exe = DESKTOP / "runtime" / "freehand" / ("freehand.exe" if sys.platform == "win32" else "freehand")
++    with tempfile.TemporaryDirectory() as home:          # a throwaway home: the check reads no real settings
++        out = subprocess.run([str(exe), "--version"], env={**os.environ, "FREEHAND_HOME": home},
++                             capture_output=True, text=True, check=True)
++    print(out.stdout.strip())
++    return 0
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/desktop/updates.js b/desktop/updates.js
+index 9f04e36..267b145 100644
+--- a/desktop/updates.js
++++ b/desktop/updates.js
+@@ -1,7 +1,18 @@
+ // Release discovery is separate from installation: preview releases need not have a prerelease SemVer suffix.
+ const semver = require("semver");
+-const RELEASES = "https://github.com/microsoft/FreeHand/releases";
+-const API = "https://api.github.com/repos/microsoft/FreeHand/releases";
++// Where releases come from. The unofficial Windows build (desktop/electron-builder.win.js) names its own repository
++// in package.json, so it never reads Microsoft's release feeds (latest-mac.yml, latest-linux.yml).
++const REPO = require("./package.json").freehandUpdateRepo || "microsoft/FreeHand";
++if (!/^[\w.-]+\/[\w.-]+$/.test(REPO)) throw new Error("Invalid update repository");
++const RELEASES = `https://github.com/${REPO}/releases`;
++const API = `https://api.github.com/repos/${REPO}/releases`;
++// Unofficial Windows builds are versioned <upstream>-win.<n> (or <upstream prerelease>.win.<n>): rebuilds of one
++// upstream version order by n, and "win" sorts after alpha, beta, preview and rc. A plain <upstream>-win.<n> build of
++// a stable upstream version counts as stable.
++const windowsBuild = (version) => {
++  const parts = semver.prerelease(version);
++  return Boolean(parts) && parts.length === 2 && parts[0] === "win" && Number.isInteger(parts[1]);
++};
+ 
+ async function publishedReleases(channel, request = fetch) {
+   if (!["preview", "stable"].includes(channel)) throw new Error("Invalid update channel");
+@@ -22,12 +33,13 @@ function latestRelease(releases, current, channel) {
+   return releases.filter((release) => {
+     const version = typeof release.tag_name === "string" ? release.tag_name.slice(1) : "";
+     return !release.draft && release.tag_name === `v${version}` && semver.valid(version) === version
+-      && (channel === "preview" || (!release.prerelease && !semver.prerelease(version)))
++      && (channel === "preview" || (!release.prerelease && (!semver.prerelease(version) || windowsBuild(version))))
+       && semver.gt(version, current);
+   }).sort((a, b) => semver.rcompare(a.tag_name.slice(1), b.tag_name.slice(1)))[0] || null;
+ }
+ 
+ function installerNames(version, platform, arch, packageType) {
++  if (platform === "win32" && arch === "x64") return [`Freehand-Unofficial-Windows-${version}-x64-Setup.exe`];
+   if (platform === "darwin" && arch === "arm64") return [`Freehand-${version}-arm64.dmg`];
+   if (platform === "darwin" && arch === "x64") return [`Freehand-${version}.dmg`];
+   if (platform === "linux" && arch === "x64") {
+@@ -183,4 +195,5 @@ function createUpdates({ currentVersion, channel, platform, arch, packageType, m
+   };
+ }
+ 
+-module.exports = { createUpdates, publishedReleases, latestRelease, installerNames, installerURL, prepareMacInstall };
++module.exports = { createUpdates, publishedReleases, latestRelease, installerNames, installerURL, prepareMacInstall,
++  REPO, RELEASES, API, windowsBuild };
+diff --git a/desktop/windows/NOTICE-UNOFFICIAL.txt b/desktop/windows/NOTICE-UNOFFICIAL.txt
+new file mode 100644
+index 0000000..ca32f96
+--- /dev/null
++++ b/desktop/windows/NOTICE-UNOFFICIAL.txt
+@@ -0,0 +1,25 @@
++Freehand (Unofficial Windows) - NOTICE
++
++Unofficial community build. Not affiliated with, sponsored or endorsed by Microsoft.
++FreeHand is Microsoft's project.
++
++This is an unofficial native Windows build of the Freehand desktop app and CLI, made
++from the MIT-licensed source at https://github.com/microsoft/FreeHand with a community
++Windows port patch applied (https://github.com/saharben/freehand-windows). Do not report
++problems with this build to the Freehand project; use
++https://github.com/saharben/freehand-windows/issues instead.
++
++Freehand is Copyright (c) Microsoft Corporation and is licensed under the MIT License
++(see LICENSE.txt, installed next to this file). The Windows port changes are
++Copyright (c) 2026 ADADP AI LTD and are offered under the same MIT License.
++
++What differs from the official macOS and Linux builds:
++- Commands the model runs use Git for Windows' bash.exe, which must be installed
++  separately (https://gitforwindows.org/).
++- Updates come from https://github.com/saharben/freehand-windows/releases, never from
++  Microsoft's release feeds. The app asks before downloading and again before installing.
++- The installer and the app are not code-signed, so Windows SmartScreen warns on first
++  run. Updates are checked against the SHA-512 published with each release.
++
++Third-party components bundled with the app (Electron, Python, and Python packages such
++as pywinpty) keep their own licenses.
+diff --git a/pyproject.toml b/pyproject.toml
+index a32b933..201d0aa 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -26,7 +26,8 @@ requires-python = ">=3.10"
+ # The runtime (src/freehand/runtime) stays stdlib-only and Python 3.9-compatible so it can run inside task
+ # containers; anthropic is imported only when the Anthropic provider is used.
+ # SDK 2.x changes API-key authentication; compatible endpoints still require x-api-key.
+-dependencies = ["prompt_toolkit>=3.0.43", "rich>=13.7", "anthropic>=1.13,<2"]
++dependencies = ["prompt_toolkit>=3.0.43", "rich>=13.7", "anthropic>=1.13,<2",
++                "pywinpty>=2.0.14; sys_platform == 'win32'"]   # Windows terminals (unofficial port)
+ 
+ [project.urls]
+ Homepage = "https://github.com/microsoft/FreeHand"
+diff --git a/src/freehand/cli.py b/src/freehand/cli.py
+index 5cb7527..988a96f 100644
+--- a/src/freehand/cli.py
++++ b/src/freehand/cli.py
+@@ -15,7 +15,7 @@ from typing import Any
+ 
+ from freehand import __version__
+ from freehand.runtime import agent as runtime
+-from freehand.runtime import auth, providers
++from freehand.runtime import auth, oscompat, providers
+ 
+ PROMPT = Path(__file__).resolve().parent / "prompt.md"
+ DIST = "freehand-ai"                 # the distribution name; the command and the package are called freehand
+@@ -984,12 +984,16 @@ def cmd_doctor(args: argparse.Namespace) -> int:
+     # 1. Git (needed for /undo snapshots and @file indexing)
+     git_bin = shutil.which("git")
+     if git_bin:
+-        ver = subprocess.run([git_bin, "--version"], capture_output=True, text=True, timeout=5).stdout.strip()
++        ver = subprocess.run([git_bin, "--version"], capture_output=True, text=True, timeout=5,
++                             **oscompat.hidden()).stdout.strip()
+         row(True, "git", ver)
+     else:
+         row(None, "git", "not found (/undo snapshots disabled)")
+     # 2. Shell
+-    shell_bin = shutil.which("bash") or shutil.which("sh")
++    try:
++        shell_bin: str | None = oscompat.bash_path()
++    except oscompat.BashNotFound:
++        shell_bin = None
+     row(bool(shell_bin), "shell", shell_bin or "neither bash nor sh found on PATH")
+     # 3. Credentials & private file permissions
+     cfg = session.new_config(Path.cwd(), interactive=True)
+@@ -1098,7 +1102,7 @@ def cmd_gc(args: argparse.Namespace) -> int:
+                     continue
+             if not dry and shutil.which("git") and (repo / "HEAD").exists():
+                 subprocess.run(["git", f"--git-dir={repo}", "gc", "--auto", "--quiet"],
+-                               capture_output=True, timeout=60)
++                               capture_output=True, timeout=60, **oscompat.hidden())
+     # 5. Rotated web.log.*
+     for old_log in sorted(home.glob("web.log.*")):
+         remove(old_log, old_log.name)
+@@ -1150,16 +1154,18 @@ def cmd_update(args: argparse.Namespace) -> int:
+ 
+ def main(argv: list[str] | None = None) -> int:
+     raw = sys.argv[1:] if argv is None else list(argv)
+-    if sys.platform == "win32" and not any(a in ("-h", "--help", "--version") for a in raw):
+-        print(
+-            "Freehand does not run natively on Windows yet (it requires POSIX bash).\n"
+-            "Run Freehand inside WSL2 instead:\n"
+-            "  1. PowerShell: wsl --install\n"
+-            "  2. Inside WSL2: "
+-            "curl -LsSf https://raw.githubusercontent.com/microsoft/FreeHand/main/install.sh | sh",
+-            file=sys.stderr,
+-        )
+-        return 2
++    if sys.platform == "win32":                          # unofficial Windows port
++        if not sys.flags.utf8_mode and not getattr(sys, "frozen", False) and argv is None:
++            # Freehand's files are UTF-8: run again in Python's UTF-8 mode, as Windows' default encoding is not
++            os.environ["PYTHONUTF8"] = "1"
++            return subprocess.call([sys.executable, "-X", "utf8", "-m", "freehand", *raw])
++        os.environ.setdefault("PYTHONUTF8", "1")         # for Freehand processes it starts
++        if not any(a in ("-h", "--help", "--version", "doctor") for a in raw):
++            try:
++                oscompat.bash_path()
++            except oscompat.BashNotFound as exc:
++                print(f"freehand: {exc}", file=sys.stderr)
++                return 2
+     parser = argparse.ArgumentParser(prog="freehand", description="An agent harness that leaves the decisions to the model. "
+                                      "Run without a command for an interactive session in the current directory.")
+     parser.add_argument("--version", action="version", version=f"freehand {__version__}")
+diff --git a/src/freehand/control.py b/src/freehand/control.py
+index c1a5961..ff59fd7 100644
+--- a/src/freehand/control.py
++++ b/src/freehand/control.py
+@@ -24,10 +24,12 @@ from freehand.runtime.agent import Agent, Cancelled, SessionBusy, image_part
+ from freehand.snapshots import SnapshotError, Snapshots
+ from freehand.suggestions import Suggestions
+ 
++from freehand.runtime import oscompat as _oscompat
++
+ try:
+     import fcntl
+-except ImportError:  # Windows: no session lock to look at, and so no turn of another process to follow
+-    fcntl = None  # type: ignore[assignment]
++except ImportError:          # Windows: msvcrt locks (unofficial Windows port)
++    fcntl = _oscompat.fcntl_module()  # type: ignore[assignment]
+ 
+ OUTPUT_MAX = 20000            # characters of a command's output sent to an interface; the whole is in the session
+ TAIL_EVERY_S = 0.2            # how often a running command's output file is read for the interface
+diff --git a/src/freehand/daemon.py b/src/freehand/daemon.py
+index 0034071..141b5af 100644
+--- a/src/freehand/daemon.py
++++ b/src/freehand/daemon.py
+@@ -20,6 +20,7 @@ import urllib.request
+ from pathlib import Path
+ from typing import Any
+ 
++from freehand.runtime import oscompat
+ from freehand.runtime import auth
+ 
+ # a server with nothing running and no page open this long ends (FREEHAND_WEB_IDLE_S: for tests)
+@@ -109,7 +110,7 @@ def ensure(cwd: Path) -> dict[str, Any]:
+     with os.fdopen(log_fd, "ab") as log:
+         prefix = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, "-m", "freehand"]
+         subprocess.Popen([*prefix, "web", "--daemon"], cwd=str(cwd), stdin=subprocess.DEVNULL,
+-                         stdout=log, stderr=log, start_new_session=True)   # its own session: it outlives the app
++                         stdout=log, stderr=log, **oscompat.detached_kwargs())   # its own session (Windows: its own hidden console)
+     end = time.time() + START_TIMEOUT_S
+     while time.time() < end:
+         state = read_state()
+@@ -142,7 +143,7 @@ def serve(cwd: Path) -> int:
+         f.write(json.dumps(state))
+         f.flush()
+         os.fsync(f.fileno())
+-    os.replace(tmp, path)
++    oscompat.replace(tmp, path)
+     os.chmod(path, 0o600)
+ 
+     def watch() -> None:
+diff --git a/src/freehand/hooks.py b/src/freehand/hooks.py
+index 21e069a..138e862 100644
+--- a/src/freehand/hooks.py
++++ b/src/freehand/hooks.py
+@@ -21,12 +21,21 @@ from pathlib import Path
+ from typing import Any
+ 
+ from freehand import session
++from freehand.runtime import oscompat
+ 
+ EVENTS = ("on_session_start", "pre_bash", "post_bash", "post_turn")
+ DEFAULT_TIMEOUT_S = 15.0
+ MAX_TIMEOUT_S = 120.0
+ 
+ 
++def _hook_argv(command: str) -> tuple[Any, bool]:
++    """(args, shell) for subprocess.run: the command through the system shell on POSIX, as before; Git Bash on
++    Windows, since hooks are written for sh (unofficial Windows port)."""
++    if oscompat.WINDOWS:
++        return oscompat.bash_argv(command, login=False), False
++    return command, True
++
++
+ def configured(event: str) -> list[dict[str, Any]]:
+     """Hook specs for *event* from user config.json: [{"command": str, "timeout_s": float}, ...]."""
+     raw = session.load_settings().get("hooks")
+@@ -79,9 +88,10 @@ def run_event(event: str, payload: dict[str, Any], cwd: Path | None = None, *, b
+                     tempfile.TemporaryFile() as stderr:
+                 stdin.write(body)
+                 stdin.seek(0)
++                args, use_shell = _hook_argv(spec["command"])
+                 done = subprocess.run(
+-                    spec["command"], shell=True, stdin=stdin, stdout=stdout, stderr=stderr,
+-                    timeout=spec["timeout_s"], cwd=str(cwd) if cwd and cwd.is_dir() else None,
++                    args, shell=use_shell, stdin=stdin, stdout=stdout, stderr=stderr,
++                    timeout=spec["timeout_s"], cwd=str(cwd) if cwd and cwd.is_dir() else None, **oscompat.hidden(),
+                 )
+                 reason = _hook_reason(stderr, stdout) if blocking and done.returncode != 0 else ""
+         except subprocess.TimeoutExpired:
+diff --git a/src/freehand/inputs.py b/src/freehand/inputs.py
+index c79d28b..6068ae0 100644
+--- a/src/freehand/inputs.py
++++ b/src/freehand/inputs.py
+@@ -14,6 +14,7 @@ from typing import Any, Iterable
+ from prompt_toolkit.completion import Completer, Completion
+ from prompt_toolkit.history import FileHistory
+ 
++from freehand.runtime import oscompat
+ from freehand.runtime.agent import image_part, truncate_middle
+ from freehand.session import GIT
+ 
+@@ -54,7 +55,8 @@ def _image_file(raw: str, cwd: Path, *, shell_escaped: bool) -> Path | None:
+         if sys.platform != "linux":
+             return None
+         try:
+-            out = subprocess.run(["wslpath", "-a", "-u", raw], capture_output=True, text=True, timeout=2)
++            out = subprocess.run(["wslpath", "-a", "-u", raw], capture_output=True, text=True, timeout=2,
++                                 **oscompat.hidden())
+         except (OSError, subprocess.SubprocessError):
+             return None
+         translated = out.stdout.rstrip("\r\n")
+@@ -90,7 +92,7 @@ class FileIndex:
+         try:
+             # NUL delimiters preserve names that Git otherwise quotes, including tabs, quotes and backslashes.
+             out = subprocess.run([*GIT, "ls-files", "-z", "-co", "--exclude-standard"],
+-                                 cwd=self.root, capture_output=True, text=True, timeout=5)
++                                 cwd=self.root, capture_output=True, text=True, timeout=5, **oscompat.hidden())
+             if out.returncode == 0:
+                 return [f for f in out.stdout.split("\0") if f and not GENERATED.search(f)][:MAX_FILES]
+         except (OSError, subprocess.SubprocessError):
+@@ -214,26 +216,28 @@ def clipboard_image() -> bytes | None:
+                     path = os.path.join(tmp, name)
+                     script = (f'set f to (open for access POSIX file "{path}" with write permission)\n'
+                               f'try\nwrite (the clipboard as «class {cls}») to f\nend try\nclose access f')
+-                    subprocess.run(["osascript", "-e", script], capture_output=True, timeout=5)
++                    subprocess.run(["osascript", "-e", script], capture_output=True, timeout=5, **oscompat.hidden())
+                     if os.path.getsize(path) if os.path.exists(path) else 0:
+                         if cls == "TIFF":
+                             png = os.path.join(tmp, "clip.png")
+                             subprocess.run(["sips", "-s", "format", "png", path, "--out", png], capture_output=True,
+-                                           timeout=10)
++                                           timeout=10, **oscompat.hidden())
+                             path = png
+                         data = Path(path).read_bytes()
+                         return data or None
+             return None
+         if os.environ.get("WAYLAND_DISPLAY") and shutil.which("wl-paste"):
+-            types = subprocess.run(["wl-paste", "--list-types"], capture_output=True, text=True, timeout=5).stdout
++            types = subprocess.run(["wl-paste", "--list-types"], capture_output=True, text=True, timeout=5,
++                               **oscompat.hidden()).stdout
+             if "image/png" in types.split():
+-                return subprocess.run(["wl-paste", "--type", "image/png"], capture_output=True, timeout=5).stdout or None
++                return subprocess.run(["wl-paste", "--type", "image/png"], capture_output=True, timeout=5,
++                                  **oscompat.hidden()).stdout or None
+         if shutil.which("xclip"):
+             targets = subprocess.run(["xclip", "-selection", "clipboard", "-t", "TARGETS", "-o"], capture_output=True,
+-                                     text=True, timeout=5).stdout
++                                     text=True, timeout=5, **oscompat.hidden()).stdout
+             if "image/png" in targets.split():
+                 return subprocess.run(["xclip", "-selection", "clipboard", "-t", "image/png", "-o"], capture_output=True,
+-                                      timeout=5).stdout or None
++                                      timeout=5, **oscompat.hidden()).stdout or None
+     except (OSError, subprocess.SubprocessError):
+         return None
+     return None
+@@ -255,8 +259,8 @@ def run_shell(command: str, cwd: Path, max_chars: int = 40000,
+     """Run the person's own `!command` in their shell environment. Returns (exit code, output, middle-truncated).
+     *started* is given the process, so that it can be stopped (the page's Esc); it runs in a group of its own, so
+     stopping it stops what it started too. *output* gets the output as it comes, for the screen to show it live."""
+-    proc = subprocess.Popen(["bash", "-lc", command], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+-                            stdin=subprocess.DEVNULL, start_new_session=True)
++    proc = subprocess.Popen(oscompat.bash_argv(command), cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
++                            stdin=subprocess.DEVNULL, **oscompat.new_group_kwargs())
+     if started:
+         started(proc)
+     chunks = output if output is not None else []
+@@ -282,13 +286,12 @@ def shown_so_far(chunks: list[bytes], limit: int = 200_000) -> str:
+ 
+ 
+ def stop_shell(proc: Any) -> None:
+-    import signal
+     try:
+-        os.killpg(proc.pid, signal.SIGTERM)
++        oscompat.stop_group(proc.pid)
+         proc.wait(2)
+     except (OSError, subprocess.TimeoutExpired):
+         try:
+-            os.killpg(proc.pid, signal.SIGKILL)
++            oscompat.kill_group(proc.pid)
+         except OSError:
+             pass
+     proc.wait()
+diff --git a/src/freehand/limits.py b/src/freehand/limits.py
+index 722efe3..d346fa3 100644
+--- a/src/freehand/limits.py
++++ b/src/freehand/limits.py
+@@ -25,7 +25,7 @@ from pathlib import Path
+ from typing import Any, Callable
+ 
+ from freehand import __version__
+-from freehand.runtime import auth
++from freehand.runtime import auth, oscompat
+ 
+ CODEX_TIMEOUT_S = 15
+ INSTALL_TIMEOUT_S = 300
+@@ -47,9 +47,12 @@ def find_codex() -> str | None:
+     node = shutil.which("node")
+     if node:
+         places.insert(0, Path(os.path.realpath(node)).parent)
++    if oscompat.WINDOWS and os.environ.get("APPDATA"):     # npm's global programs are .cmd files in %APPDATA%\npm
++        places.insert(0, Path(os.environ["APPDATA"]) / "npm")
+     for place in places:
+-        if os.access(place / "codex", os.X_OK):
+-            return str(place / "codex")
++        for name in (("codex.cmd", "codex.exe") if oscompat.WINDOWS else ("codex",)):
++            if os.access(place / name, os.X_OK):
++                return str(place / name)
+     return None
+ 
+ 
+@@ -58,7 +61,7 @@ def find_npm() -> str | None:
+     if found:
+         return found
+     node = shutil.which("node")
+-    beside = Path(os.path.realpath(node)).parent / "npm" if node else None
++    beside = Path(os.path.realpath(node)).parent / ("npm.cmd" if oscompat.WINDOWS else "npm") if node else None
+     return str(beside) if beside and os.access(beside, os.X_OK) else None
+ 
+ 
+@@ -70,7 +73,8 @@ def install_codex() -> dict[str, Any]:
+         return {"ok": False, "detail": "npm was not found. Install Node.js first, then try again."}
+     try:
+         done = subprocess.run([npm, *CODEX_INSTALL.split()[1:]], capture_output=True, text=True, encoding="utf-8",
+-                              errors="replace", timeout=INSTALL_TIMEOUT_S, stdin=subprocess.DEVNULL)
++                              errors="replace", timeout=INSTALL_TIMEOUT_S, stdin=subprocess.DEVNULL,
++                              **oscompat.hidden())             # npm is npm.cmd on Windows: no cmd window
+     except subprocess.TimeoutExpired:
+         return {"ok": False, "detail": "The installation did not finish in time."}
+     except OSError as exc:
+@@ -82,7 +86,8 @@ def install_codex() -> dict[str, Any]:
+ def _rpc(command: list[str], calls: list[tuple[str, dict[str, Any] | None]], timeout: float) -> list[dict[str, Any]]:
+     """Run an app server over standard input and output (a JSON object a line) and return the reply to each call."""
+     proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+-                            text=True, encoding="utf-8")
++                            text=True, encoding="utf-8",
++                            **oscompat.hidden())        # codex is codex.cmd on Windows: no cmd window
+     timer = threading.Timer(timeout, proc.kill)         # a server that never answers must not hold the request
+     timer.start()
+     try:
+diff --git a/src/freehand/mcp.py b/src/freehand/mcp.py
+index 9a28837..72cbd9b 100644
+--- a/src/freehand/mcp.py
++++ b/src/freehand/mcp.py
+@@ -24,6 +24,7 @@ import json
+ import os
+ import queue
+ import re
++import shutil
+ import socket
+ import subprocess
+ import sys
+@@ -37,7 +38,7 @@ from pathlib import Path
+ from typing import Any
+ 
+ from freehand import __version__
+-from freehand.runtime import auth
++from freehand.runtime import auth, oscompat
+ 
+ PROTOCOL = "2025-06-18"
+ TIMEOUT_S = 120.0
+@@ -73,9 +74,11 @@ class Stdio:
+     def __init__(self, spec: dict[str, Any]) -> None:
+         env = {**os.environ, **{str(k): expand(v) for k, v in (spec.get("env") or {}).items()}}
+         argv = [str(spec["command"]), *map(str, spec.get("args") or [])]
++        if oscompat.WINDOWS:                     # CreateProcess does not look for npx.cmd when given "npx"
++            argv[0] = shutil.which(argv[0], path=env.get("PATH")) or argv[0]
+         try:
+             self.proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+-                                         env=env, cwd=spec.get("cwd") or None)
++                                         env=env, cwd=spec.get("cwd") or None, **oscompat.hidden())
+         except OSError as exc:
+             raise McpError(f"could not start `{' '.join(argv)}` ({exc.strerror or exc})") from None
+         self.inbox: queue.Queue[Any] = queue.Queue()
+@@ -382,7 +385,7 @@ class PersistentClient:
+                 self.sock.unlink(missing_ok=True)
+         subprocess.Popen([sys.executable, "-m", "freehand", "mcp", "_daemon", self.name],
+                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+-                         start_new_session=True)
++                         **oscompat.detached_kwargs())
+         deadline = time.time() + min(15.0, self.timeout)
+         while time.time() < deadline:
+             if self.sock.exists():
+diff --git a/src/freehand/runtime/agent.py b/src/freehand/runtime/agent.py
+index ec5587c..ddc1bcd 100755
+--- a/src/freehand/runtime/agent.py
++++ b/src/freehand/runtime/agent.py
+@@ -31,7 +31,6 @@ import os
+ import random
+ import re
+ import shutil
+-import signal
+ import socket
+ import ssl
+ import subprocess
+@@ -45,10 +44,16 @@ import uuid
+ from pathlib import Path
+ from typing import Any, Callable, Iterator
+ 
++try:                                   # the unofficial Windows port's differences
++    from . import oscompat as _oscompat
++except ImportError:                    # run as a script (container mode)
++    sys.path.insert(0, str(Path(__file__).resolve().parent))
++    import oscompat as _oscompat  # type: ignore[no-redef]  # noqa: E402
++
+ try:
+     import fcntl
+-except ImportError:
+-    fcntl = None  # type: ignore[assignment]
++except ImportError:          # Windows: msvcrt locks (unofficial Windows port)
++    fcntl = _oscompat.fcntl_module()  # type: ignore[assignment]
+ 
+ try:                                   # imported as freehand.runtime.agent
+     from . import auth as _auth
+@@ -800,7 +805,7 @@ class Agent:
+             proc, resp, abort = self._proc, self._resp, self._abort
+         if proc is not None:
+             try:
+-                os.killpg(proc.pid, signal.SIGKILL)
++                _oscompat.kill_group(proc.pid)
+             except (ProcessLookupError, PermissionError):
+                 pass
+         if abort is not None:
+@@ -1509,19 +1514,22 @@ class Agent:
+             if blocked:
+                 return f"bash: blocked by hook: {blocked}"
+         t1 = now()
+-        shell = shutil.which("bash") or shutil.which("sh") or "bash"
++        try:
++            shell = _oscompat.bash_path()        # Windows: Git for Windows' bash.exe
++        except _oscompat.BashNotFound as exc:
++            return f"bash: {exc}; the command was not run"
+         with open(outfile, "wb") as f:
+             f.write(f"$ {cmd}\n".encode())
+             f.flush()
+             argv = [shell, "-lc", cmd]
+             p = subprocess.Popen(argv, cwd=cwd, stdout=f, stderr=subprocess.STDOUT,
+-                                 stdin=subprocess.DEVNULL, start_new_session=True, env=env)
++                                 stdin=subprocess.DEVNULL, env=env, **_oscompat.new_group_kwargs())
+             with self._cancel_lock:
+                 self._proc = p
+                 cancelled = self._cancel.is_set()
+             if cancelled:
+                 try:
+-                    os.killpg(p.pid, signal.SIGKILL)
++                    _oscompat.kill_group(p.pid)
+                 except (ProcessLookupError, PermissionError):
+                     pass
+             killed = False
+@@ -1529,7 +1537,7 @@ class Agent:
+                 rc = p.wait(timeout=timeout)
+             except KeyboardInterrupt:          # the person interrupted: the command's own session never sees Ctrl-C
+                 try:
+-                    os.killpg(p.pid, signal.SIGKILL)
++                    _oscompat.kill_group(p.pid)
+                 except ProcessLookupError:
+                     pass
+                 p.wait()
+@@ -1537,7 +1545,7 @@ class Agent:
+             except subprocess.TimeoutExpired:
+                 killed = True
+                 try:
+-                    os.killpg(p.pid, signal.SIGKILL)
++                    _oscompat.kill_group(p.pid)
+                 except ProcessLookupError:
+                     pass
+                 rc = p.wait()
+diff --git a/src/freehand/runtime/auth.py b/src/freehand/runtime/auth.py
+index 8b29ce0..f5c450e 100644
+--- a/src/freehand/runtime/auth.py
++++ b/src/freehand/runtime/auth.py
+@@ -27,10 +27,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+ from pathlib import Path
+ from typing import Any, Callable, Iterator
+ 
++try:                         # the unofficial Windows port's differences
++    from . import oscompat as _oscompat
++except ImportError:          # loaded on its own
++    import oscompat as _oscompat  # type: ignore[no-redef]
++_replace = _oscompat.replace
++
+ try:
+     import fcntl
+-except ImportError:  # Windows: refreshes are not serialized across processes
+-    fcntl = None  # type: ignore[assignment]
++except ImportError:          # Windows: msvcrt locks (unofficial Windows port)
++    fcntl = _oscompat.fcntl_module()  # type: ignore[assignment]
+ 
+ AGENT_NAME = "Freehand"
+ DYNAMIC_CLIENT_ID = "dynamic_agent_client"
+@@ -128,7 +134,7 @@ class Store:
+             f.write(text)
+             f.flush()
+             os.fsync(f.fileno())
+-        os.replace(tmp, path)
++        _replace(tmp, path)
+         os.chmod(path, 0o600)
+ 
+     def save(self, data: dict[str, Any]) -> None:
+diff --git a/src/freehand/runtime/copilot.py b/src/freehand/runtime/copilot.py
+index 99470bf..79d4671 100644
+--- a/src/freehand/runtime/copilot.py
++++ b/src/freehand/runtime/copilot.py
+@@ -14,9 +14,10 @@ import time
+ from typing import Any, Callable
+ 
+ try:
+-    from . import auth
++    from . import auth, oscompat as _oscompat
+ except ImportError:
+     import auth
++    import oscompat as _oscompat  # type: ignore[no-redef]
+ 
+ IDLE_SECONDS = 60
+ INSTALL = 'Install Copilot support with Python 3.11+: uv tool install --python 3.12 "freehand-ai[copilot]".'
+@@ -90,7 +91,8 @@ class Bridge:
+         try:
+             proc = subprocess.Popen([python, "-u", "-m", "freehand.copilot_bridge"],
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+-                                    text=True, encoding="utf-8", env=env, start_new_session=os.name != "nt")
++                                    text=True, encoding="utf-8", env=env,
++                                    **(_oscompat.hidden() if _oscompat.WINDOWS else {"start_new_session": True}))
+         except OSError:
+             raise CopilotError("Could not start the Copilot SDK adapter. " + INSTALL) from None
+         self.process = proc
+diff --git a/src/freehand/runtime/oscompat.py b/src/freehand/runtime/oscompat.py
+new file mode 100644
+index 0000000..884f068
+--- /dev/null
++++ b/src/freehand/runtime/oscompat.py
+@@ -0,0 +1,271 @@
++"""What differs between Windows and POSIX systems, in one place (unofficial Windows port).
++
++On macOS and Linux every function here does exactly what the code did before it was written: start a command in a
++session of its own, kill that session's process group, run `bash -lc`. On Windows, commands run in Git for Windows'
++bash, a process tree stands in for a process group, and file locks are byte-range locks (see WinFcntl).
++"""
++from __future__ import annotations
++
++import os
++import shutil
++import signal
++import subprocess
++import sys
++import time
++from pathlib import Path, PureWindowsPath
++from typing import Any
++
++WINDOWS = sys.platform == "win32"
++
++GIT_BASH_HELP = ("Freehand runs commands with bash. On Windows it uses Git for Windows' bash.exe, which was not "
++                 "found: install Git for Windows (https://gitforwindows.org/, or `winget install --id Git.Git -e`), "
++                 "or set FREEHAND_BASH to the full path of bash.exe. (Freehand also runs inside WSL2: wsl --install.)")
++
++
++class BashNotFound(RuntimeError):
++    pass
++
++
++def _registry_git_roots() -> list[str]:
++    """Where the registry says Git for Windows is installed (machine-wide, then per user)."""
++    roots: list[str] = []
++    try:
++        import winreg  # type: ignore[import-not-found]
++    except ImportError:
++        return roots
++    for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
++        for view in (0, getattr(winreg, "KEY_WOW64_64KEY", 0)):
++            try:
++                with winreg.OpenKey(hive, r"SOFTWARE\GitForWindows", 0, winreg.KEY_READ | view) as key:
++                    value, _ = winreg.QueryValueEx(key, "InstallPath")
++                    if value and value not in roots:
++                        roots.append(value)
++            except OSError:
++                continue
++    return roots
++
++
++def _is_wsl_launcher(path: str) -> bool:
++    """C:\\Windows\\System32\\bash.exe (and the WindowsApps alias) start WSL, not Git Bash: never use them."""
++    import ntpath
++    lowered = ntpath.normcase(ntpath.abspath(path) if WINDOWS else path)
++    system = ntpath.normcase(os.environ.get("SystemRoot") or os.environ.get("windir") or r"C:\Windows")
++    return lowered.startswith(system + "\\") or "\\windowsapps\\" in lowered
++
++
++def find_git_bash(env: dict[str, str] | None = None, registry: Any = None, which: Any = None,
++                  exists: Any = None) -> str | None:
++    """Git for Windows' bash.exe: FREEHAND_BASH, the registry, git.exe on PATH, bash.exe on PATH, then the standard
++    install folders. The arguments are for tests."""
++    env = os.environ if env is None else env
++    which = which or shutil.which
++    exists = exists or (lambda p: Path(p).is_file())
++    named = env.get("FREEHAND_BASH")
++    if named:
++        return named if exists(named) else None
++    W = PureWindowsPath                            # Windows paths, also when tests run elsewhere
++    candidates: list[PureWindowsPath] = []
++    for root in (registry() if registry else _registry_git_roots()):
++        candidates += [W(root) / "bin" / "bash.exe", W(root) / "usr" / "bin" / "bash.exe"]
++    git = which("git")
++    if git:                                        # ...\Git\cmd\git.exe or ...\Git\bin\git.exe or ...\mingw64\bin
++        here = W(os.path.realpath(git) if WINDOWS else git).parent
++        for root in (here.parent, here.parent.parent):
++            candidates += [root / "bin" / "bash.exe", root / "usr" / "bin" / "bash.exe"]
++    on_path = which("bash")
++    if on_path and not _is_wsl_launcher(on_path):
++        candidates.append(W(on_path))
++    for var in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"):
++        if env.get(var):
++            candidates.append(W(env[var]) / "Git" / "bin" / "bash.exe")
++    if env.get("LOCALAPPDATA"):
++        candidates.append(W(env["LOCALAPPDATA"]) / "Programs" / "Git" / "bin" / "bash.exe")
++    for candidate in candidates:
++        if exists(str(candidate)) and not _is_wsl_launcher(str(candidate)):
++            return str(candidate)
++    return None
++
++
++def bash_path() -> str:
++    """The shell the bash tool and `!command` use. POSIX: bash, else sh, from PATH (as before)."""
++    if not WINDOWS:
++        return shutil.which("bash") or shutil.which("sh") or "bash"
++    found = find_git_bash()
++    if not found:
++        raise BashNotFound(GIT_BASH_HELP)
++    return found
++
++
++def bash_argv(command: str, login: bool = True) -> list[str]:
++    return [bash_path(), "-lc" if login else "-c", command]
++
++
++# Windows process-creation values, spelled out so that they can be used (and tested) on any system.
++_CREATE_NEW_PROCESS_GROUP = 0x00000200
++_CREATE_NO_WINDOW = 0x08000000
++_DETACHED_PROCESS = 0x00000008
++_STARTF_USESHOWWINDOW = 0x00000001
++_SW_HIDE = 0
++
++
++def hidden(**kwargs: Any) -> dict[str, Any]:
++    """Popen/run arguments for a child process that nobody is meant to see: *kwargs* (usually none) plus, on
++    Windows, no console window. On macOS and Linux it returns *kwargs* unchanged.
++
++    Why this exists. Freehand's background server and the programs it starts (git, npm, the Codex CLI, bash, hooks,
++    MCP servers) are console programs. A console program started without a console of its own to inherit makes
++    Windows open a new, visible one: the black cmd window that flashed while Settings -> Usage fetched its data.
++    `codex.cmd` and `npx.cmd` are batch files, so they start cmd.exe first and flash the same way.
++
++    What it does. CREATE_NO_WINDOW gives the child a console that has no window, and everything the child starts
++    inherits that console, so a hidden bash can run any number of console programs without a flash. STARTUPINFO with
++    SW_HIDE is added as well, for what honors it (shell=True, batch files).
++
++    CREATE_NO_WINDOW and DETACHED_PROCESS exclude each other: Windows ignores CREATE_NO_WINDOW when DETACHED_PROCESS
++    is set, and a detached process has no console at all, so each console program it starts would open its own
++    window. So DETACHED_PROCESS is removed here, and the other flags (CREATE_NEW_PROCESS_GROUP) are kept. The
++    child still outlives its parent: a console of its own does not tie it to the parent's.
++
++    Use it for children that run in the background. (no_console() is the same without SW_HIDE, for programs that
++    show a window on purpose.) Do not use it where the person works in the process: an editor
++    in their terminal, `freehand update`, the Freehand re-start in the same terminal (they need the console they
++    are in), or a terminal tab (those get a ConPTY from pywinpty). A GUI program started on purpose (explorer.exe)
++    needs no console flag either, and SW_HIDE would hide its window."""
++    out = no_console(**kwargs)
++    if WINDOWS and out.get("startupinfo") is None:
++        info = subprocess.STARTUPINFO()                       # type: ignore[attr-defined]
++        info.dwFlags |= _STARTF_USESHOWWINDOW
++        info.wShowWindow = _SW_HIDE
++        out["startupinfo"] = info
++    return out
++
++
++def no_console(**kwargs: Any) -> dict[str, Any]:
++    """Like hidden(), without the SW_HIDE start-up flag: no console window for the child, and its own window (an
++    editor or file manager the person asked for) is shown as usual. *kwargs* unchanged on macOS and Linux."""
++    if not WINDOWS:
++        return kwargs
++    out = dict(kwargs)
++    out["creationflags"] = (int(out.get("creationflags") or 0) & ~_DETACHED_PROCESS) | _CREATE_NO_WINDOW
++    return out
++
++
++def new_group_kwargs() -> dict[str, Any]:
++    """Popen arguments that put a command in a group of its own, so that it and what it starts can be stopped
++    together: a new session on POSIX; a new process group without a console window on Windows (see hidden())."""
++    if WINDOWS:
++        return hidden(creationflags=_CREATE_NEW_PROCESS_GROUP)
++    return {"start_new_session": True}
++
++
++def detached_kwargs() -> dict[str, Any]:
++    """Popen arguments for a background server that outlives the process that started it. On Windows it is a new
++    process group with a console of its own that has no window, not DETACHED_PROCESS, so that the console programs
++    the server starts have a console to inherit instead of each opening a visible one (see hidden())."""
++    if WINDOWS:
++        return {**hidden(creationflags=_CREATE_NEW_PROCESS_GROUP), "close_fds": True}
++    return {"start_new_session": True}
++
++
++def _taskkill(pid: int) -> None:
++    done = subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], stdin=subprocess.DEVNULL,
++                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **hidden())
++    if done.returncode == 128:                    # "process not found"
++        raise ProcessLookupError(pid)
++
++
++def kill_group(pid: int) -> None:
++    """Kill a process started with new_group_kwargs() and everything it started: SIGKILL to its process group on
++    POSIX; `taskkill /T /F` (the whole tree) on Windows. Raises ProcessLookupError when it is gone, as killpg does."""
++    if WINDOWS:
++        _taskkill(pid)
++    else:
++        os.killpg(pid, signal.SIGKILL)
++
++
++def stop_group(pid: int) -> None:
++    """Ask a group to stop: SIGTERM on POSIX; CTRL_BREAK_EVENT on Windows (its group was made with
++    CREATE_NEW_PROCESS_GROUP). Raises OSError when it is gone."""
++    if WINDOWS:
++        os.kill(pid, signal.CTRL_BREAK_EVENT)     # type: ignore[attr-defined]
++    else:
++        os.killpg(pid, signal.SIGTERM)
++
++
++def hangup_group(pid: int) -> None:
++    """A terminal closing: SIGHUP to the group on POSIX; on Windows the console closing is a tree kill."""
++    if WINDOWS:
++        _taskkill(pid)
++    else:
++        os.killpg(pid, signal.SIGHUP)
++
++
++def open_folder_argv(folder: str) -> list[str]:
++    if sys.platform == "darwin":
++        return ["/usr/bin/open", folder]
++    if WINDOWS:
++        return ["explorer.exe", folder]
++    return ["xdg-open", folder]
++
++
++def default_editor() -> str:
++    if WINDOWS:
++        return "notepad"
++    return "nano" if shutil.which("nano") else "vi"
++
++
++def replace(src: str | os.PathLike[str], dst: str | os.PathLike[str], attempts: int = 20) -> None:
++    """os.replace; on Windows retried for a moment while another process (or a virus scanner) has the target open,
++    which makes Windows refuse the rename."""
++    for attempt in range(attempts if WINDOWS else 1):
++        try:
++            os.replace(src, dst)
++            return
++        except PermissionError:
++            if not WINDOWS or attempt == attempts - 1:
++                raise
++            time.sleep(0.05)
++
++
++class WinFcntl:
++    """The part of fcntl's flock() that Freehand uses, for Windows, with msvcrt byte-range locks.
++
++    Windows locks are mandatory, so the lock covers one byte far past the end of the file, where no reader looks.
++    Windows has no shared locks: LOCK_SH is taken as exclusive; Freehand only takes it for a moment, to see whether
++    another process holds the lock. A failed non-blocking attempt raises BlockingIOError, as fcntl does."""
++    LOCK_SH, LOCK_EX, LOCK_NB, LOCK_UN = 1, 2, 4, 8
++    OFFSET = 0x7FFFFFFE
++
++    @classmethod
++    def flock(cls, f: Any, operation: int) -> None:
++        import msvcrt  # type: ignore[import-not-found]
++        fd = f if isinstance(f, int) else f.fileno()
++        here = os.lseek(fd, 0, os.SEEK_CUR)
++        try:
++            os.lseek(fd, cls.OFFSET, os.SEEK_SET)
++            if operation & cls.LOCK_UN:
++                try:
++                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
++                except OSError:
++                    pass
++                return
++            while True:
++                try:
++                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
++                    return
++                except OSError:
++                    if operation & cls.LOCK_NB:
++                        raise BlockingIOError("the file is locked by another process") from None
++                    time.sleep(0.05)
++                    os.lseek(fd, cls.OFFSET, os.SEEK_SET)
++        finally:
++            os.lseek(fd, here, os.SEEK_SET)
++
++
++def fcntl_module() -> Any:
++    """fcntl on POSIX, WinFcntl on Windows, None elsewhere."""
++    try:
++        import fcntl
++        return fcntl
++    except ImportError:
++        return WinFcntl if WINDOWS else None
+diff --git a/src/freehand/server.py b/src/freehand/server.py
+index 6b29af5..a7b65fe 100644
+--- a/src/freehand/server.py
++++ b/src/freehand/server.py
+@@ -38,6 +38,7 @@ from freehand import __version__, connections, export, mcp, modelicons, session,
+ from freehand.control import IMAGES_MAX, ControlError, Controller, history
+ from freehand.html_preview import HTML_FILES, HTMLPreviews
+ from freehand.runtime import auth, providers
++from freehand.runtime import oscompat
+ from freehand.runtime.agent import plan_signs
+ 
+ WEB = Path(__file__).resolve().parent / "web"
+@@ -222,7 +223,8 @@ def linked_file_action(path: Path, action: str, *, browser_url: str = "", editor
+             return
+         # Paths are absolute, separate argv entries: spaces, quotes and shell syntax are just filename characters.
+         result = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+-                                stderr=subprocess.DEVNULL, timeout=10)
++                                stderr=subprocess.DEVNULL, timeout=10,
++                                **oscompat.no_console())    # an editor shows its own window, not a console
+         if result.returncode:
+             raise ApiError(409, "The system could not open this file. Check that a suitable application is installed.")
+     except (OSError, subprocess.TimeoutExpired):
+@@ -653,7 +655,8 @@ class Hub:
+         try:
+             # -z: without it Git quotes and escapes a name with non-ASCII bytes, a quote, a backslash or a tab
+             out = subprocess.run([*session.GIT, "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+-                                 cwd=cwd, capture_output=True, encoding="utf-8", errors="replace", timeout=10)
++                                 cwd=cwd, capture_output=True, encoding="utf-8", errors="replace", timeout=10,
++                                 **oscompat.hidden())
+             names = [n for n in out.stdout.split("\0") if n] if out.returncode == 0 else None
+         except (OSError, subprocess.TimeoutExpired):
+             names = None
+diff --git a/src/freehand/session.py b/src/freehand/session.py
+index fc0cb96..ddd29c6 100644
+--- a/src/freehand/session.py
++++ b/src/freehand/session.py
+@@ -16,10 +16,12 @@ import uuid
+ from pathlib import Path
+ from typing import Any, Iterator
+ 
++from freehand.runtime import oscompat as _oscompat
++
+ try:
+     import fcntl
+-except ImportError:
+-    fcntl = None  # type: ignore[assignment]
++except ImportError:          # Windows: msvcrt locks (unofficial Windows port)
++    fcntl = _oscompat.fcntl_module()  # type: ignore[assignment]
+ 
+ from freehand import modelmetadata
+ from freehand.runtime import auth, providers
+@@ -233,7 +235,7 @@ def _atomic_write_json(path: Path, data: Any) -> None:
+     path.parent.mkdir(parents=True, exist_ok=True)
+     tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp")
+     tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+-    os.replace(tmp, path)
++    _oscompat.replace(tmp, path)
+ 
+ 
+ def write_settings(data: dict[str, Any]) -> None:
+@@ -745,7 +747,8 @@ def fork(d: Path, items: list[dict[str, Any]] | None = None, messages: list[dict
+ def trash(d: Path) -> Path:
+     """Take a session out of every list by moving it to trash/ under Freehand's home (as the web's delete does):
+     not deleted, so a mistake can be undone by moving it back. Refused while a turn runs in it elsewhere."""
+-    import fcntl
++    from freehand.runtime.oscompat import fcntl_module
++    fcntl = fcntl_module()
+     # Taken even when no turn has made the lock file yet (a branch that never ran), and held until the folder has
+     # moved: a turn starting meanwhile in another Freehand is refused instead of writing into it.
+     (d / ".state").mkdir(exist_ok=True)
+@@ -935,7 +938,7 @@ GIT = ("git", "-c", "core.fsmonitor=false")
+ def git_root(cwd: Path) -> Path | None:
+     try:
+         out = subprocess.run([*GIT, "rev-parse", "--show-toplevel"], cwd=cwd, capture_output=True, text=True,
+-                             timeout=5)
++                             timeout=5, **_oscompat.hidden())
+     except (OSError, subprocess.SubprocessError):
+         return None
+     return Path(out.stdout.strip()) if out.returncode == 0 and out.stdout.strip() else None
+@@ -981,7 +984,10 @@ def environment(cwd: Path) -> str:
+     system = platform.system()
+     os_name = f"macOS {platform.mac_ver()[0]}" if system == "Darwin" else f"{system} {platform.release()}"
+     shell = Path(os.environ.get("SHELL") or "sh").name
+-    lines = [f"cwd: {cwd}", f"os: {os_name} ({platform.machine()})", f"shell: {shell} (commands run in bash -lc)",
++    ran = "bash -lc"
++    if _oscompat.WINDOWS:                    # unofficial Windows port: Git for Windows' bash (MSYS2)
++        shell, ran = "Git Bash", "Git for Windows' bash -lc; Windows paths, /c/... in bash"
++    lines = [f"cwd: {cwd}", f"os: {os_name} ({platform.machine()})", f"shell: {shell} (commands run in {ran})",
+              f"date: {time.strftime('%Y-%m-%d')}"]
+     root = git_root(cwd)
+     if root:
+diff --git a/src/freehand/snapshots.py b/src/freehand/snapshots.py
+index 5acbb0b..1f059fc 100644
+--- a/src/freehand/snapshots.py
++++ b/src/freehand/snapshots.py
+@@ -21,6 +21,8 @@ import time
+ from pathlib import Path
+ from typing import Any
+ 
++from freehand.runtime import oscompat
++
+ TIMEOUT_S = 30
+ # Left out of snapshots: a file larger than this (data, media, archives: rarely what a turn edits, and copying them
+ # into every session cost seconds before the first model call and hundreds of megabytes per session), and what
+@@ -76,7 +78,10 @@ class Snapshots:
+             self.git_dir.mkdir(parents=True, exist_ok=True)
+             with open(self.git_dir / "freehand.lock", "a+") as f:
+                 try:
+-                    import fcntl
++                    from freehand.runtime.oscompat import fcntl_module
++                    fcntl = fcntl_module()
++                    if fcntl is None:
++                        raise ImportError
+                     fcntl.flock(f, fcntl.LOCK_EX)
+                 except (ImportError, OSError):   # pragma: no cover  (no flock: the thread lock still holds)
+                     pass
+@@ -93,7 +98,7 @@ class Snapshots:
+                 out = subprocess.run(
+                     [*GIT, f"--git-dir={self.git_dir}", f"--work-tree={self.workdir}", *IDENTITY, *args],
+                     cwd=self.workdir, capture_output=True, encoding="utf-8", errors="replace", timeout=TIMEOUT_S,
+-                    env=env)
++                    env=env, **oscompat.hidden())
+         except FileNotFoundError:
+             raise SnapshotError("git is not installed") from None
+         except subprocess.TimeoutExpired:
+@@ -132,7 +137,7 @@ class Snapshots:
+         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+         try:
+             out = subprocess.run([*GIT, "rev-parse", "--git-common-dir"], cwd=self.workdir, capture_output=True,
+-                                 text=True, timeout=TIMEOUT_S, env=env)
++                                 text=True, timeout=TIMEOUT_S, env=env, **oscompat.hidden())
+         except (OSError, subprocess.SubprocessError):
+             return
+         common = out.stdout.strip() if out.returncode == 0 else ""
+@@ -145,7 +150,8 @@ class Snapshots:
+         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+         try:
+             return subprocess.run([*GIT, "rev-parse", "--verify", "-q", "HEAD"], cwd=self.workdir / path,
+-                                  capture_output=True, timeout=TIMEOUT_S, env=env).returncode == 0
++                                  capture_output=True, timeout=TIMEOUT_S, env=env,
++                                  **oscompat.hidden()).returncode == 0
+         except (OSError, subprocess.SubprocessError):
+             return False
+ 
+diff --git a/src/freehand/terminals_win.py b/src/freehand/terminals_win.py
+new file mode 100644
+index 0000000..e4f1ba7
+--- /dev/null
++++ b/src/freehand/terminals_win.py
+@@ -0,0 +1,122 @@
++"""User-operated terminals on Windows (unofficial Windows port): ConPTY through pywinpty, with the same interface
++as terminals.Terminal. They do not send commands or output to the agent."""
++from __future__ import annotations
++
++import os
++import threading
++import time
++import uuid
++from pathlib import Path
++from typing import Any
++
++from freehand.runtime import oscompat
++
++
++def terminal_shell(env: dict[str, str] | None = None) -> list[str]:
++    """FREEHAND_TERMINAL_SHELL (a full command line), else Git Bash as a login shell, else PowerShell."""
++    env = os.environ if env is None else env
++    named = env.get("FREEHAND_TERMINAL_SHELL")
++    if named:
++        return [named]
++    bash = oscompat.find_git_bash(env)
++    if bash:
++        return [bash, "--login", "-i"]
++    return ["powershell.exe", "-NoLogo"]
++
++
++class _Process:
++    """What the workbench reads of a terminal's process: poll() and wait(), like subprocess.Popen."""
++
++    def __init__(self, pty: Any) -> None:
++        self.pty = pty
++        self.pid = pty.pid
++
++    def poll(self) -> int | None:
++        if self.pty.isalive():
++            return None
++        status = self.pty.exitstatus
++        return 0 if status is None else int(status)
++
++    def wait(self, timeout: float | None = None) -> int:
++        end = None if timeout is None else time.monotonic() + timeout
++        while self.poll() is None:
++            if end is not None and time.monotonic() > end:
++                import subprocess
++                raise subprocess.TimeoutExpired("terminal", timeout or 0)
++            time.sleep(0.05)
++        return int(self.poll() or 0)
++
++
++class Terminal:
++    def __init__(self, cwd: Path, owner: str, spawn: Any = None) -> None:
++        if spawn is None:
++            try:
++                from winpty import PtyProcess  # type: ignore[import-not-found]
++            except ImportError:
++                raise ValueError("Integrated terminals on Windows need the pywinpty package.") from None
++            spawn = PtyProcess.spawn
++        self.id, self.owner, self.cwd, self.name = uuid.uuid4().hex, owner, str(cwd), ""
++        self.lock = threading.Lock()
++        self.output, self.offset = "", 0
++        self.started = time.time()
++        env = {**os.environ, "TERM": "xterm-256color", "COLORTERM": "truecolor", "CHERE_INVOKING": "1"}
++        # CHERE_INVOKING keeps Git Bash's login profile from changing to the home folder
++        self.pty = spawn(terminal_shell(), cwd=str(cwd), env=env, dimensions=(30, 100))
++        self.process = _Process(self.pty)
++        threading.Thread(target=self._read, daemon=True, name="freehand-terminal").start()
++
++    def _read(self) -> None:
++        try:
++            while True:
++                try:
++                    data = self.pty.read(16384)
++                except EOFError:
++                    break
++                if not data:
++                    if not self.pty.isalive():
++                        break
++                    time.sleep(0.01)
++                    continue
++                with self.lock:
++                    self.output += data
++                    cut = max(0, len(self.output) - 1_000_000)
++                    self.output = self.output[cut:]
++                    self.offset += cut
++        except OSError:
++            pass
++
++    def read(self, after: int = 0) -> dict[str, Any]:
++        with self.lock:
++            return {"id": self.id, "cwd": self.cwd, "owner": self.owner, "started": self.started, "name": self.name,
++                    "output": self.output[max(0, after - self.offset):], "reset": after < self.offset,
++                    "cursor": self.offset + len(self.output), "exit": self.process.poll()}
++
++    def write(self, text: str) -> None:
++        if self.process.poll() is not None:
++            raise ValueError("This terminal has exited. Start a new terminal.")
++        if len(text.encode()) > 65536:
++            raise ValueError("Terminal input is limited to 64 KB.")
++        try:
++            self.pty.write(text)
++        except (OSError, EOFError):
++            raise ValueError("This terminal has closed.") from None
++
++    def resize(self, rows: int, cols: int) -> None:
++        if self.process.poll() is None:
++            self.pty.setwinsize(max(2, min(rows, 200)), max(10, min(cols, 500)))
++
++    def close(self) -> None:
++        if self.process.poll() is not None:
++            return
++        try:
++            oscompat.kill_group(self.process.pid)  # the shell and everything started in it
++        except ProcessLookupError:
++            pass
++        try:
++            self.pty.terminate(force=True)
++        except Exception:  # noqa: BLE001
++            pass
++        try:
++            self.process.wait(timeout=2)
++        except Exception:  # noqa: BLE001
++            pass
+diff --git a/src/freehand/tui.py b/src/freehand/tui.py
+index ccf321c..27c3f7f 100644
+--- a/src/freehand/tui.py
++++ b/src/freehand/tui.py
+@@ -524,10 +524,12 @@ def copy_to_clipboard(text: str, output: Any) -> None:
+     import base64
+     import shutil
+     import subprocess
++
++    from freehand.runtime import oscompat
+     for cmd in (["pbcopy"], ["wl-copy"], ["xclip", "-selection", "clipboard"]):
+         if shutil.which(cmd[0]) and not os.environ.get("SSH_CONNECTION"):
+             try:
+-                subprocess.run(cmd, input=text.encode(), timeout=2, check=True)
++                subprocess.run(cmd, input=text.encode(), timeout=2, check=True, **oscompat.hidden())
+                 return
+             except (OSError, subprocess.SubprocessError):
+                 break
+@@ -555,8 +557,9 @@ def editor_command(path: str, text: str) -> list[str]:
+     command line takes a place to start at: going on from where the input left off."""
+     import shlex
+     import shutil
+-    raw = os.environ.get("VISUAL") or os.environ.get("EDITOR") or ("nano" if shutil.which("nano") else "vi")
+-    argv = shlex.split(raw) or ["vi"]
++    from freehand.runtime import oscompat
++    raw = os.environ.get("VISUAL") or os.environ.get("EDITOR") or oscompat.default_editor()
++    argv = shlex.split(raw, posix=not oscompat.WINDOWS) or [oscompat.default_editor()]
+     lines = text.split("\n")
+     line, col = len(lines), len(lines[-1]) + 1
+     found = shutil.which(argv[0])
+diff --git a/src/freehand/ui.py b/src/freehand/ui.py
+index 92ecb82..4cf2806 100644
+--- a/src/freehand/ui.py
++++ b/src/freehand/ui.py
+@@ -41,7 +41,7 @@ from rich.text import Text
+ 
+ from freehand import (__version__, brand, cli, connections, export, hooks, inputs, meter, session, style, tui,
+                       usercommands)
+-from freehand.runtime import auth, providers
++from freehand.runtime import auth, oscompat, providers
+ from freehand.runtime.agent import Agent, Cancelled, SessionBusy, image_mime, image_part, plan_signs
+ from freehand.snapshots import SnapshotError, Snapshots
+ from freehand.terminal_theme import TerminalTheme
+@@ -1910,7 +1910,7 @@ class Interactive:
+         if mode == "system" and sys.platform == "darwin":
+             message = "Turn finished" if status in ("replied", "done") else f"Turn ended: {status}"
+             subprocess.run(["osascript", "-e", f'display notification "{message}" with title "Freehand"'],
+-                           capture_output=True, timeout=5)
++                           capture_output=True, timeout=5, **oscompat.hidden())
+         else:
+             sys.stdout.write("\a")
+             sys.stdout.flush()
+@@ -2418,10 +2418,10 @@ class Interactive:
+         elif cmd == "/status":
+             self.status()
+         elif cmd == "/context":
+-            editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vi"
++            editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or ("notepad" if oscompat.WINDOWS else "vi")
+             path = self.dir / "transcript.json"
+             before = path.read_bytes() if path.exists() else b""
+-            subprocess.call(shlex.split(editor) + [str(path)])
++            subprocess.call(shlex.split(editor, posix=not oscompat.WINDOWS) + [str(path)])
+             if self.log is not None:              # the editor may have left the alternate screen
+                 sys.stdout.write("\x1b[?1049h")
+                 sys.stdout.flush()
+diff --git a/src/freehand/workbench.py b/src/freehand/workbench.py
+index 3cdcaa6..9d58095 100644
+--- a/src/freehand/workbench.py
++++ b/src/freehand/workbench.py
+@@ -9,7 +9,6 @@ import re
+ import shlex
+ import shutil
+ import subprocess
+-import sys
+ import threading
+ import time
+ from pathlib import Path
+@@ -18,7 +17,11 @@ from urllib.parse import urlsplit
+ 
+ from freehand import __version__, limits, session, workbench_state
+ from freehand.runtime import auth
+-from freehand.terminals import Terminal
++from freehand.runtime import oscompat
++if oscompat.WINDOWS:                    # unofficial Windows port: ConPTY through pywinpty
++    from freehand.terminals_win import Terminal
++else:
++    from freehand.terminals import Terminal
+ 
+ 
+ class WorkbenchError(ValueError):
+@@ -78,7 +81,7 @@ def run(cwd: Path, args: list[str], timeout: int = 20) -> str:
+     try:
+         result = subprocess.run(args, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True,
+                                 encoding="utf-8", errors="replace", timeout=timeout,
+-                                env={**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
++                                **oscompat.hidden(), env={**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+                                      "GIT_LITERAL_PATHSPECS": "1", "GIT_TERMINAL_PROMPT": "0"})
+     except subprocess.TimeoutExpired:
+         raise WorkbenchError("The operation timed out. Check the terminal before trying it again.", 409) from None
+@@ -144,7 +147,10 @@ def endpoint(value: Any) -> str:
+ 
+ def parse_mcp(command: str, pairs: str) -> tuple[list[str], dict[str, str]]:
+     try:
+-        argv, entries = shlex.split(command), shlex.split(pairs)
++        # Windows: backslashes in a command's path are separators, not escapes
++        argv, entries = shlex.split(command, posix=not oscompat.WINDOWS), shlex.split(pairs)
++        if oscompat.WINDOWS:                # posix=False keeps the quotes around an argument
++            argv = [a[1:-1] if len(a) > 1 and a[0] == a[-1] and a[0] in "'\"" else a for a in argv]
+     except ValueError as exc:
+         raise WorkbenchError(f"Check the quotes: {exc}") from None
+     require(all("=" in item and item.split("=", 1)[0] for item in entries), "Use NAME=VALUE for each entry.")
+@@ -243,7 +249,10 @@ def validate_advanced(values: dict) -> None:
+ 
+ def locked(path: Path) -> bool:
+     try:
+-        import fcntl
++        from freehand.runtime.oscompat import fcntl_module
++        fcntl = fcntl_module()
++        if fcntl is None:
++            raise ImportError
+         with (path / ".state" / "session.lock").open("r") as stream:
+             try:
+                 fcntl.flock(stream, fcntl.LOCK_SH | fcntl.LOCK_NB)
+@@ -586,7 +595,7 @@ class Workbench:
+                 raise WorkbenchError("Unknown terminal operation.")
+             return {"ok": True}
+         if action == "open-folder":
+-            run(cwd, ["/usr/bin/open", str(cwd)] if sys.platform == "darwin" else ["xdg-open", str(cwd)])
++            run(cwd, oscompat.open_folder_argv(str(cwd)))
+             return {"ok": True}
+         if action == "editor":
+             editor = data.get("editor") or "code"
+diff --git a/tests/desktop_updates_windows.js b/tests/desktop_updates_windows.js
+new file mode 100644
+index 0000000..759549c
+--- /dev/null
++++ b/tests/desktop_updates_windows.js
+@@ -0,0 +1,119 @@
++// The unofficial Windows build's updates: its own repository's releases, -win.<n> versions, latest.yml only.
++const assert = require("node:assert/strict");
++const { test } = require("node:test");
++const fs = require("node:fs");
++const path = require("node:path");
++const desktop = path.join(__dirname, "..", "desktop");
++
++// updates.js as the Windows build packages it: its package.json names the update repository
++function windowsUpdates() {
++  const dir = fs.mkdtempSync(path.join(desktop, ".test-windows-updates-"));
++  fs.copyFileSync(path.join(desktop, "updates.js"), path.join(dir, "updates.js"));
++  fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ freehandUpdateRepo: "saharben/freehand-windows" }));
++  try { return require(path.join(dir, "updates.js")); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
++}
++const release = (version, changes = {}) => ({ tag_name: `v${version}`, draft: false, prerelease: false,
++  assets: [{ name: `Freehand-Unofficial-Windows-${version}-x64-Setup.exe`, browser_download_url:
++    `https://github.com/saharben/freehand-windows/releases/download/v${version}/Freehand-Unofficial-Windows-${version}-x64-Setup.exe` }],
++  ...changes });
++
++test("the official build keeps Microsoft's releases", () => {
++  const official = require("../desktop/updates");
++  assert.equal(official.REPO, "microsoft/FreeHand");
++  assert.equal(official.installerNames("0.2.0", "win32", "x64").length, 1);   // only the unofficial build runs here
++});
++
++test("the Windows build reads only its own repository", async () => {
++  const updates = windowsUpdates();
++  assert.equal(updates.RELEASES, "https://github.com/saharben/freehand-windows/releases");
++  const asked = [];
++  await updates.publishedReleases("preview", async (url) => { asked.push(url); return { ok: true, json: async () => [] }; });
++  await updates.publishedReleases("stable", async (url) => { asked.push(url); return { ok: true, json: async () => ({}) }; });
++  assert.deepEqual(asked, ["https://api.github.com/repos/saharben/freehand-windows/releases?per_page=100",
++    "https://api.github.com/repos/saharben/freehand-windows/releases/latest"]);
++  assert.ok(!asked.some((url) => /microsoft/i.test(url)));
++});
++
++test("-win.<n> versions order rebuilds and upstream versions", () => {
++  const { latestRelease, windowsBuild } = windowsUpdates();
++  const all = ["0.1.3-win.1", "0.1.3-win.2", "0.1.3-win.10", "0.2.0-beta.1.win.1", "0.2.0-win.1"].map((v) => release(v));
++  assert.equal(latestRelease(all, "0.1.3-win.1", "preview").tag_name, "v0.2.0-win.1");
++  assert.equal(latestRelease(all.slice(0, 3), "0.1.3-win.2", "preview").tag_name, "v0.1.3-win.10");
++  assert.equal(latestRelease(all.slice(0, 3), "0.1.3-win.10", "preview"), null);
++  // a stable upstream rebuilt for Windows is stable; an upstream prerelease is not
++  assert.equal(windowsBuild("0.2.0-win.1"), true);
++  assert.equal(windowsBuild("0.2.0-beta.1.win.1"), false);
++  assert.equal(latestRelease([release("0.2.0-beta.1.win.1")], "0.1.3-win.1", "stable"), null);
++  assert.equal(latestRelease([release("0.2.0-win.1")], "0.1.3-win.1", "stable").tag_name, "v0.2.0-win.1");
++  assert.equal(latestRelease([release("0.2.0-win.1", { prerelease: true })], "0.1.3-win.1", "stable"), null);
++});
++
++test("the Windows installer is the in-place update for win32 x64", () => {
++  const { installerNames, installerURL } = windowsUpdates();
++  assert.deepEqual(installerNames("0.1.3-win.2", "win32", "x64"), ["Freehand-Unofficial-Windows-0.1.3-win.2-x64-Setup.exe"]);
++  assert.deepEqual(installerNames("0.1.3-win.2", "win32", "arm64"), []);
++  assert.ok(installerURL(release("0.1.3-win.2"), "win32", "x64").startsWith(
++    "https://github.com/saharben/freehand-windows/releases/download/v0.1.3-win.2/"));
++});
++
++test("a Windows update installs from latest.yml of the chosen release", async () => {
++  const { createUpdates } = windowsUpdates();
++  const calls = [], answers = [0, 0];
++  const engine = { on() {}, setFeedURL: (feed) => calls.push(["feed", feed]),
++    checkForUpdates: async () => ({ isUpdateAvailable: true, updateInfo: { version: "0.1.3-win.2",
++      files: [{ url: "Freehand-Unofficial-Windows-0.1.3-win.2-x64-Setup.exe", sha512: "x" }] } }),
++    downloadUpdate: async () => calls.push(["download"]), quitAndInstall: (...a) => calls.push(["quit", ...a]) };
++  const check = createUpdates({ currentVersion: "0.1.3-win.1", channel: "preview", platform: "win32", arch: "x64",
++    packageType: "", macSigned: false, getUpdater: () => engine,
++    showDialog: async () => ({ response: answers.shift() ?? 1 }), openExternal: async () => {},
++    callService: async (route) => (route === "/api/ping" ? { busy: false } : {}), saveDrafts: async () => {},
++    prepareInstall: async () => {}, recoverService: async () => {},
++    releases: async () => [release("0.1.3-win.2")] });
++  const result = await check();
++  assert.equal(result.message, "Restarting to install the update.");
++  assert.deepEqual(calls[0], ["feed", { provider: "generic", channel: "latest", useMultipleRangeRequest: false,
++    url: "https://github.com/saharben/freehand-windows/releases/download/v0.1.3-win.2/" }]);
++  assert.deepEqual(calls.slice(1), [["download"], ["quit", false, true]]);
++});
++
++test("the Windows build configuration publishes to its own repository, unsigned, latest.yml", () => {
++  process.env.FREEHAND_WIN_VERSION = "0.1.3-win.7";
++  try {
++    delete require.cache[require.resolve("../desktop/electron-builder.win.js")];
++    const config = require("../desktop/electron-builder.win.js");
++    assert.deepEqual(config.publish, [{ provider: "github", owner: "saharben", repo: "freehand-windows",
++      releaseType: "release" }]);
++    assert.equal(config.extraMetadata.version, "0.1.3-win.7");
++    assert.equal(config.extraMetadata.freehandUpdateRepo, "saharben/freehand-windows");
++    assert.equal(config.win.detectUpdateChannel, false);
++    assert.equal(config.win.publisherName, undefined);
++    assert.notEqual(config.appId, require("../desktop/package.json").build.appId);
++    assert.equal(config.mac, undefined);
++    assert.equal(config.linux, undefined);
++    process.env.FREEHAND_WIN_VERSION = "0.1.3+win.1";
++    delete require.cache[require.resolve("../desktop/electron-builder.win.js")];
++    assert.throws(() => require("../desktop/electron-builder.win.js"), /must look like/);
++  } finally { delete process.env.FREEHAND_WIN_VERSION; }
++});
++
++// No console window flashes: every child process the desktop app starts is hidden on Windows (libuv then creates it
++// with CREATE_NO_WINDOW and SW_HIDE), including freehand.exe, which is a console program.
++test("every child process the desktop app starts is hidden on Windows", () => {
++  const launch = /\b(spawn|spawnSync|exec|execSync|execFile|execFileSync|fork)\(/g;
++  const found = [];
++  for (const file of fs.readdirSync(desktop).filter((name) => name.endsWith(".js"))) {
++    const source = fs.readFileSync(path.join(desktop, file), "utf8");
++    const imports = /require\(["'](?:node:)?child_process["']\)/.test(source);
++    for (const match of source.matchAll(launch)) {
++      if (!imports || /\.(exec|spawn)\(/.test(source.slice(match.index - 1, match.index + 1))) continue;   // regex.exec, not a process
++      let depth = 0, end = match.index + match[0].length - 1;
++      for (; end < source.length; end++) {
++        if (source[end] === "(") depth++;
++        if (source[end] === ")" && --depth === 0) break;
++      }
++      found.push({ file, call: source.slice(match.index, end + 1) });
++    }
++  }
++  assert.ok(found.some((entry) => entry.file === "main.js"), "the audit must see the server start in main.js");
++  for (const { file, call } of found) assert.match(call, /windowsHide:\s*true/, `${file}: ${call.slice(0, 80)}`);
++});
+diff --git a/tests/test_desktop_workbench.py b/tests/test_desktop_workbench.py
+index 38e7d6a..6fe2d20 100644
+--- a/tests/test_desktop_workbench.py
++++ b/tests/test_desktop_workbench.py
+@@ -39,7 +39,8 @@ def test_packaging_includes_cli_and_signed_release_configuration():
+     assert data["dependencies"]["electron-updater"]
+     assert "bundle:cli" in data["scripts"]["dist"]
+     source = (ROOT / "desktop" / "main.js").read_text()
+-    assert source.index('"freehand", "freehand"') < source.index('const dirs =')
++    # the unofficial Windows port names the bundled CLI freehand.exe on win32 (CLI), freehand elsewhere
++    assert source.index('"freehand", CLI') < source.index('const dirs =')
+     updates = (ROOT / "desktop" / "updates.js").read_text()
+     assert "updates.js" in data["build"]["files"]
+     assert 'autoUpdater.autoDownload = false' in updates
+diff --git a/tests/test_ux_matrix.py b/tests/test_ux_matrix.py
+index 711bd64..9e7d2f3 100644
+--- a/tests/test_ux_matrix.py
++++ b/tests/test_ux_matrix.py
+@@ -57,14 +57,19 @@ def test_cli_rapid_interrupt_during_running_command_stays_clean(tmp_path, isolat
+     assert "Recovered cleanly." in drv.out and "Traceback" not in drv.out
+ 
+ 
+-def test_windows_shows_friendly_wsl2_guidance_instead_of_crashing(monkeypatch, capsys):
++def test_windows_without_git_bash_explains_what_to_install(monkeypatch, capsys):
++    # The unofficial Windows port runs natively, with Git for Windows' bash; without it, a clear message, no crash.
+     import sys
+     from freehand import cli
++    from freehand.runtime import oscompat
+ 
+     monkeypatch.setattr(sys, "platform", "win32")
++    monkeypatch.setattr(oscompat, "WINDOWS", True)
++    monkeypatch.setattr(oscompat, "find_git_bash", lambda *a, **k: None)
++    monkeypatch.delenv("PYTHONUTF8", raising=False)
+     rc = cli.main([])
+     err = capsys.readouterr().err
+-    assert rc == 2 and "WSL2" in err and "wsl --install" in err
++    assert rc == 2 and "Git for Windows" in err and "FREEHAND_BASH" in err and "wsl --install" in err
+     # --version still works cleanly on win32
+     with pytest.raises(SystemExit) as exc:
+         cli.main(["--version"])
+diff --git a/tests/test_windows_no_console.py b/tests/test_windows_no_console.py
+new file mode 100644
+index 0000000..eb2d1bf
+--- /dev/null
++++ b/tests/test_windows_no_console.py
+@@ -0,0 +1,265 @@
++"""No console window flashes on Windows: every child process that nobody is meant to see starts hidden.
++
++Windows is mocked (the flags are plain integers), so this runs on Linux and macOS as well."""
++from __future__ import annotations
++
++import ast
++import subprocess
++import sys
++import types
++from pathlib import Path
++
++import pytest
++
++from freehand.runtime import oscompat
++
++NO_WINDOW, NEW_GROUP, DETACHED, SW_HIDE, USE_SHOW = 0x08000000, 0x200, 0x8, 0, 1
++
++
++class FakeStartupInfo:
++    def __init__(self):
++        self.dwFlags, self.wShowWindow = 0, 1
++
++
++@pytest.fixture
++def windows(monkeypatch):
++    monkeypatch.setattr(oscompat, "WINDOWS", True)
++    for name, value in (("CREATE_NEW_PROCESS_GROUP", NEW_GROUP), ("CREATE_NO_WINDOW", NO_WINDOW),
++                        ("DETACHED_PROCESS", DETACHED)):
++        monkeypatch.setattr(subprocess, name, value, raising=False)
++    monkeypatch.setattr(subprocess, "STARTUPINFO", FakeStartupInfo, raising=False)
++    monkeypatch.setattr(oscompat, "find_git_bash", lambda *a, **k: r"C:\Git\bin\bash.exe")
++    return monkeypatch
++
++
++def assert_hidden(kwargs: dict) -> None:
++    assert kwargs["creationflags"] & NO_WINDOW, kwargs
++    assert not kwargs["creationflags"] & DETACHED, kwargs
++    info = kwargs["startupinfo"]
++    assert info.dwFlags & USE_SHOW and info.wShowWindow == SW_HIDE
++
++
++class Stop(Exception):
++    pass
++
++
++def record(monkeypatch, name: str = "Popen", result=None):
++    """Replace subprocess.<name> with a function that remembers its keyword arguments."""
++    seen: list[dict] = []
++
++    def fake(argv, **kwargs):
++        seen.append(kwargs)
++        if result is None:
++            raise Stop
++        return result
++    monkeypatch.setattr(subprocess, name, fake)
++    return seen
++
++
++# ---- the helper -------------------------------------------------------------------------------------------------- #
++@pytest.mark.skipif(sys.platform == "win32", reason="POSIX behaviour")
++def test_nothing_changes_on_posix():
++    assert oscompat.hidden() == {} and oscompat.no_console() == {}
++    assert oscompat.hidden(cwd="x") == {"cwd": "x"}
++    assert oscompat.new_group_kwargs() == {"start_new_session": True}
++    assert oscompat.detached_kwargs() == {"start_new_session": True}
++
++
++def test_hidden_merges_the_flags(windows):
++    out = oscompat.hidden(creationflags=NEW_GROUP, cwd="x")
++    assert out["creationflags"] == NEW_GROUP | NO_WINDOW and out["cwd"] == "x"
++    assert_hidden(out)
++    assert_hidden(oscompat.hidden())
++
++
++def test_detached_and_no_window_exclude_each_other(windows):
++    """DETACHED_PROCESS would make Windows ignore CREATE_NO_WINDOW, so it is removed: the other flags stay."""
++    out = oscompat.hidden(creationflags=DETACHED | NEW_GROUP)
++    assert out["creationflags"] == NEW_GROUP | NO_WINDOW
++
++
++def test_hidden_keeps_a_startupinfo_the_caller_made(windows):
++    mine = FakeStartupInfo()
++    assert oscompat.hidden(startupinfo=mine)["startupinfo"] is mine
++
++
++def test_no_console_leaves_the_childs_own_window_alone(windows):
++    out = oscompat.no_console()
++    assert out["creationflags"] & NO_WINDOW and "startupinfo" not in out
++
++
++def test_the_background_server_has_a_hidden_console_of_its_own(windows):
++    kwargs = oscompat.detached_kwargs()
++    assert kwargs["creationflags"] == NEW_GROUP | NO_WINDOW and kwargs["close_fds"] is True
++    assert_hidden(kwargs)
++    assert_hidden(oscompat.new_group_kwargs())
++
++
++def test_taskkill_is_hidden(windows):
++    seen = record(windows, "run", types.SimpleNamespace(returncode=0))
++    oscompat.kill_group(5)
++    assert_hidden(seen[0])
++
++
++# ---- the main call sites ----------------------------------------------------------------------------------------- #
++def test_git_calls_are_hidden(windows, tmp_path):
++    from freehand import inputs, session, snapshots, workbench
++    done = types.SimpleNamespace(returncode=1, stdout="", stderr="")
++    seen = record(windows, "run", done)
++    session.git_root(tmp_path)
++    inputs.FileIndex(tmp_path)._scan()
++    snap = snapshots.Snapshots.__new__(snapshots.Snapshots)
++    snap.workdir, snap.git_dir = tmp_path, tmp_path / "x.git"
++    snap._has_commit(".")
++    with pytest.raises(workbench.WorkbenchError):
++        workbench.run(tmp_path, ["git", "status"])
++    assert len(seen) >= 4
++    for kwargs in seen:
++        assert_hidden(kwargs)
++
++
++def test_the_usage_lookup_is_hidden(windows):
++    """Settings -> Usage ("Check usage") starts codex, which is codex.cmd on Windows and so starts cmd.exe."""
++    from freehand import limits
++    seen = record(windows)
++    with pytest.raises(Stop):
++        limits._rpc(["codex.cmd", "app-server"], [], 1)
++    assert_hidden(seen[0])
++    windows.setattr(limits, "find_npm", lambda: "npm.cmd")
++    seen = record(windows, "run")
++    with pytest.raises(Stop):
++        limits.install_codex()
++    assert_hidden(seen[0])
++
++
++def test_codex_is_found_in_the_npm_folder_on_windows(windows, tmp_path):
++    from freehand import limits
++    npm = tmp_path / "npm"
++    npm.mkdir()
++    (npm / "codex.cmd").write_text("@echo off\n")
++    (npm / "codex.cmd").chmod(0o755)
++    windows.setenv("APPDATA", str(tmp_path))
++    windows.setattr(limits.shutil, "which", lambda name, **k: None)
++    assert limits.find_codex() == str(npm / "codex.cmd")
++
++
++def test_hooks_are_hidden(windows, tmp_path):
++    from freehand import hooks
++    windows.setattr(hooks, "configured", lambda event: [{"command": "echo hi", "timeout_s": 5}])
++    seen = record(windows, "run", types.SimpleNamespace(returncode=0))
++    hooks.run_event("x", {}, tmp_path)
++    assert_hidden(seen[0])
++
++
++def test_mcp_servers_are_hidden(windows):
++    from freehand import mcp
++    windows.setattr(mcp.shutil, "which", lambda name, **k: r"C:\nodejs\npx.cmd")
++    seen = record(windows)
++    with pytest.raises(mcp.McpError):
++        try:
++            mcp.Stdio({"command": "npx", "args": ["-y", "server"]})
++        except Stop:
++            raise mcp.McpError("stopped") from None
++    assert_hidden(seen[0])
++
++
++def test_mcp_resolves_npx_to_the_batch_file(windows):
++    from freehand import mcp
++    windows.setattr(mcp.shutil, "which", lambda name, **k: r"C:\nodejs\npx.cmd")
++    argv = []
++
++    def popen(a, **kwargs):
++        argv.extend(a)
++        raise OSError("stop")
++    windows.setattr(subprocess, "Popen", popen)
++    with pytest.raises(mcp.McpError):
++        mcp.Stdio({"command": "npx", "args": ["-y", "server"]})
++    assert argv[0] == r"C:\nodejs\npx.cmd"
++
++
++def test_the_copilot_bridge_is_hidden(windows, tmp_path):
++    from freehand.runtime import auth, copilot
++    windows.setenv("FREEHAND_HOME", str(tmp_path))
++    windows.setattr(copilot, "available", lambda: True)
++    seen = record(windows)
++    with pytest.raises(Stop):
++        copilot.Bridge().start()
++    assert_hidden(seen[0])
++    assert "start_new_session" not in seen[0]
++
++
++def test_the_bash_tools_are_hidden(windows, tmp_path):
++    """The model's bash tool and the person's !command: Git Bash starts without a console window, and so does
++    everything it starts (they inherit its hidden console)."""
++    from freehand import inputs
++    seen = record(windows)
++    with pytest.raises(Stop):
++        inputs.run_shell("dir", tmp_path)
++    assert_hidden(seen[0])
++    assert seen[0]["creationflags"] & NEW_GROUP
++
++
++def test_the_daemon_is_started_hidden(windows, tmp_path):
++    from freehand import daemon
++    windows.setenv("FREEHAND_HOME", str(tmp_path))
++    windows.setattr(daemon, "read_state", lambda: None)
++    seen = record(windows)
++    with pytest.raises(Stop):
++        daemon.ensure(tmp_path)
++    assert seen[0]["creationflags"] == NEW_GROUP | NO_WINDOW
++
++
++def test_an_editor_the_person_asked_for_gets_no_console_but_its_own_window(windows, tmp_path):
++    from freehand import server
++    seen = record(windows, "run", types.SimpleNamespace(returncode=0))
++    windows.setattr(server.sys, "platform", "linux")      # the generic opener branch; this checks its flags only
++    f = tmp_path / "a.py"
++    f.write_text("x")
++    server.linked_file_action(f, "reveal")
++    assert seen[0]["creationflags"] & NO_WINDOW and "startupinfo" not in seen[0]
++
++
++# ---- every launch is either hidden or on the list of what must keep its console ---------------------------------- #
++# (file, function): the person works in these, in the terminal Freehand runs in.
++INTERACTIVE = {
++    ("ui.py", "command"),       # /context opens $EDITOR on the transcript in the terminal
++    ("tui.py", "run"),                 # Ctrl-G opens $EDITOR on the message
++    ("cli.py", "cmd_update"),          # `freehand update` shows the installer's output
++    ("cli.py", "main"),                # restarts Freehand in UTF-8 mode, in the same terminal
++    ("terminals.py", "__init__"),      # POSIX terminal tab on a pty (Windows uses ConPTY in terminals_win.py)
++}
++LAUNCHERS = {"run", "Popen", "call", "check_call", "check_output"}
++
++
++def launches():
++    root = Path(__file__).resolve().parents[1] / "src" / "freehand"
++    for path in sorted(root.rglob("*.py")):
++        text = path.read_text(encoding="utf-8")
++        tree = ast.parse(text)
++        parents: dict[ast.AST, ast.AST] = {}
++        for node in ast.walk(tree):
++            for child in ast.iter_child_nodes(node):
++                parents[child] = node
++        for node in ast.walk(tree):
++            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
++                    and node.func.attr in LAUNCHERS and isinstance(node.func.value, ast.Name)
++                    and node.func.value.id == "subprocess"):
++                continue
++            fn = node
++            while fn in parents and not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
++                fn = parents[fn]
++            yield path.name, getattr(fn, "name", "<module>"), node.lineno, ast.get_source_segment(text, node) or ""
++
++
++def test_every_subprocess_launch_is_hidden_or_interactive():
++    unhidden = [(f, fn, line) for f, fn, line, source in launches()
++                if "oscompat" not in source and "hidden(" not in source and (f, fn) not in INTERACTIVE]
++    assert not unhidden, ("These start a child process without oscompat.hidden()/no_console()/new_group_kwargs()/"
++                          f"detached_kwargs(), so Windows may open a console window for it: {unhidden}. If the person "
++                          "works in it, add it to INTERACTIVE.")
++
++
++def test_the_audit_sees_the_launches():
++    found = {(f, fn) for f, fn, _, _ in launches()}
++    assert {("daemon.py", "ensure"), ("limits.py", "_rpc"), ("inputs.py", "run_shell")} <= found
++    assert INTERACTIVE <= found
+diff --git a/tests/test_windows_port.py b/tests/test_windows_port.py
+new file mode 100644
+index 0000000..baee726
+--- /dev/null
++++ b/tests/test_windows_port.py
+@@ -0,0 +1,376 @@
++"""The unofficial Windows port's platform layer, run on any OS with Windows mocked in (freehand.runtime.oscompat,
++freehand.terminals_win, and the call sites that use them). POSIX behaviour must stay exactly what it was."""
++from __future__ import annotations
++
++import os
++import shutil
++import signal
++import subprocess
++import sys
++import types
++from pathlib import Path, PureWindowsPath
++
++import pytest
++
++from freehand.runtime import oscompat
++
++
++class FakeStartupInfo:
++    def __init__(self):
++        self.dwFlags, self.wShowWindow = 0, 1
++
++
++@pytest.fixture
++def windows(monkeypatch):
++    monkeypatch.setattr(oscompat, "WINDOWS", True)
++    for name, value in (("CREATE_NEW_PROCESS_GROUP", 0x200), ("CREATE_NO_WINDOW", 0x08000000),
++                        ("DETACHED_PROCESS", 0x8)):
++        monkeypatch.setattr(subprocess, name, value, raising=False)
++    monkeypatch.setattr(signal, "CTRL_BREAK_EVENT", 1, raising=False)
++    monkeypatch.setattr(subprocess, "STARTUPINFO", FakeStartupInfo, raising=False)
++    return monkeypatch
++
++
++# ---- POSIX is unchanged ------------------------------------------------------------------------------------------ #
++@pytest.mark.skipif(sys.platform == "win32", reason="POSIX behaviour")
++def test_posix_behaviour_is_what_it_was(monkeypatch):
++    assert oscompat.WINDOWS is False
++    assert oscompat.new_group_kwargs() == {"start_new_session": True}
++    assert oscompat.detached_kwargs() == {"start_new_session": True}
++    assert oscompat.bash_path() == (shutil.which("bash") or shutil.which("sh") or "bash")
++    assert oscompat.bash_argv("echo hi") == [oscompat.bash_path(), "-lc", "echo hi"]
++    calls = []
++    monkeypatch.setattr(os, "killpg", lambda pid, sig: calls.append((pid, sig)))
++    oscompat.kill_group(42)
++    oscompat.stop_group(43)
++    oscompat.hangup_group(44)
++    assert calls == [(42, signal.SIGKILL), (43, signal.SIGTERM), (44, signal.SIGHUP)]
++    import fcntl
++    assert oscompat.fcntl_module() is fcntl
++
++
++@pytest.mark.skipif(sys.platform == "win32", reason="POSIX behaviour")
++def test_posix_process_group_is_really_killed(tmp_path):
++    proc = subprocess.Popen(oscompat.bash_argv("sleep 30 & sleep 30; wait"), **oscompat.new_group_kwargs())
++    oscompat.kill_group(proc.pid)
++    assert proc.wait(5) == -signal.SIGKILL
++    with pytest.raises(ProcessLookupError):
++        oscompat.kill_group(proc.pid)
++
++
++# ---- finding Git for Windows' bash -------------------------------------------------------------------------------- #
++def fake_fs(*present):
++    files = {str(PureWindowsPath(p)) for p in present}
++    return lambda p: str(PureWindowsPath(p)) in files
++
++
++def test_git_bash_from_freehand_bash_wins():
++    found = oscompat.find_git_bash({"FREEHAND_BASH": r"D:\tools\bash.exe"}, registry=lambda: [],
++                                   which=lambda name: None, exists=fake_fs(r"D:\tools\bash.exe"))
++    assert found == r"D:\tools\bash.exe"
++    assert oscompat.find_git_bash({"FREEHAND_BASH": r"D:\gone.exe"}, registry=lambda: [], which=lambda n: None,
++                                  exists=fake_fs()) is None
++
++
++def test_git_bash_from_registry():
++    found = oscompat.find_git_bash({}, registry=lambda: [r"E:\Git"], which=lambda name: None,
++                                   exists=fake_fs(r"E:\Git\bin\bash.exe"))
++    assert PureWindowsPath(found) == PureWindowsPath(r"E:\Git\bin\bash.exe")
++
++
++def test_git_bash_beside_git_on_path():
++    found = oscompat.find_git_bash({}, registry=lambda: [], which=lambda n: r"F:\Git\cmd\git.exe" if n == "git" else None,
++                                   exists=fake_fs(r"F:\Git\bin\bash.exe"))
++    assert PureWindowsPath(found) == PureWindowsPath(r"F:\Git\bin\bash.exe")
++
++
++def test_git_bash_never_the_wsl_launcher(monkeypatch):
++    monkeypatch.setattr(oscompat, "_is_wsl_launcher", lambda p: "System32" in p or "WindowsApps" in p)
++    env = {"ProgramFiles": r"C:\Program Files"}
++    wsl = r"C:\Windows\System32\bash.exe"
++    found = oscompat.find_git_bash(env, registry=lambda: [], which=lambda n: wsl if n == "bash" else None,
++                                   exists=fake_fs(wsl, r"C:\Program Files\Git\bin\bash.exe"))
++    assert PureWindowsPath(found) == PureWindowsPath(r"C:\Program Files\Git\bin\bash.exe")
++    assert oscompat.find_git_bash({}, registry=lambda: [], which=lambda n: wsl if n == "bash" else None,
++                                  exists=fake_fs(wsl)) is None
++
++
++def test_git_bash_per_user_install():
++    env = {"LOCALAPPDATA": r"C:\Users\sam\AppData\Local"}
++    found = oscompat.find_git_bash(env, registry=lambda: [], which=lambda n: None,
++                                   exists=fake_fs(r"C:\Users\sam\AppData\Local\Programs\Git\bin\bash.exe"))
++    assert found and found.endswith("bash.exe") and "Programs" in found
++
++
++def test_missing_git_bash_is_a_clear_error(windows):
++    windows.setattr(oscompat, "find_git_bash", lambda *a, **k: None)
++    with pytest.raises(oscompat.BashNotFound, match="Git for Windows"):
++        oscompat.bash_path()
++
++
++def test_windows_bash_argv(windows):
++    windows.setattr(oscompat, "find_git_bash", lambda *a, **k: r"C:\Program Files\Git\bin\bash.exe")
++    assert oscompat.bash_argv("ls") == [r"C:\Program Files\Git\bin\bash.exe", "-lc", "ls"]
++    assert oscompat.bash_argv("ls", login=False)[1] == "-c"
++
++
++# ---- process groups and trees ------------------------------------------------------------------------------------ #
++def test_windows_group_flags(windows):
++    flags = oscompat.new_group_kwargs()["creationflags"]
++    assert flags & 0x200 and flags & 0x08000000 and "start_new_session" not in oscompat.new_group_kwargs()
++    detached = oscompat.detached_kwargs()["creationflags"]
++    # no DETACHED_PROCESS: with it Windows ignores CREATE_NO_WINDOW and every console child opens its own window
++    assert detached & 0x200 and detached & 0x08000000 and not detached & 0x8
++
++
++def test_windows_kill_is_a_tree_kill(windows):
++    runs = []
++
++    def run(argv, **kwargs):
++        runs.append(argv)
++        return types.SimpleNamespace(returncode=128 if argv[-1] == "7" else 0)
++    windows.setattr(oscompat.subprocess, "run", run)
++    oscompat.kill_group(1234)
++    assert runs[-1] == ["taskkill", "/T", "/F", "/PID", "1234"]
++    with pytest.raises(ProcessLookupError):
++        oscompat.kill_group(7)
++    oscompat.hangup_group(55)
++    assert runs[-1][-1] == "55"
++
++
++def test_windows_stop_is_ctrl_break(windows):
++    sent = []
++    windows.setattr(oscompat.os, "kill", lambda pid, sig: sent.append((pid, sig)))
++    oscompat.stop_group(99)
++    assert sent == [(99, signal.CTRL_BREAK_EVENT)]
++
++
++def test_open_folder_and_editor(windows):
++    windows.setattr(oscompat.sys, "platform", "win32")
++    assert oscompat.open_folder_argv(r"C:\work") == ["explorer.exe", r"C:\work"]
++    assert oscompat.default_editor() == "notepad"
++
++
++def test_replace_retries_on_windows_sharing_violation(windows, tmp_path):
++    attempts = []
++    real = os.replace
++
++    def flaky(src, dst):
++        attempts.append(1)
++        if len(attempts) < 3:
++            raise PermissionError("in use")
++        real(src, dst)
++    windows.setattr(oscompat.os, "replace", flaky)
++    windows.setattr(oscompat.time, "sleep", lambda s: None)
++    (tmp_path / "a").write_text("new")
++    oscompat.replace(tmp_path / "a", tmp_path / "b")
++    assert (tmp_path / "b").read_text() == "new" and len(attempts) == 3
++
++
++# ---- locks ------------------------------------------------------------------------------------------------------- #
++class FakeMsvcrt:
++    """msvcrt.locking for the tests: byte-range locks per file, owned by a descriptor, at its current offset."""
++    LK_UNLCK, LK_LOCK, LK_NBLCK, LK_RLCK, LK_NBRLCK = 0, 1, 2, 3, 4
++
++    def __init__(self) -> None:
++        self.held: dict[tuple[int, int], int] = {}
++
++    def locking(self, fd, mode, nbytes):
++        key = (os.fstat(fd).st_ino, os.lseek(fd, 0, os.SEEK_CUR))
++        if mode == self.LK_UNLCK:
++            if self.held.get(key) != fd:
++                raise OSError("not locked")
++            del self.held[key]
++        elif key in self.held and self.held[key] != fd:
++            raise OSError(36, "locked")
++        else:
++            self.held[key] = fd
++
++
++def test_win_flock_semantics(monkeypatch, tmp_path):
++    fake = FakeMsvcrt()
++    monkeypatch.setitem(sys.modules, "msvcrt", fake)
++    lock = oscompat.WinFcntl
++    path = tmp_path / "session.lock"
++    with open(path, "a+") as mine, open(path, "a+") as theirs:
++        mine.write("x")
++        mine.flush()
++        mine.seek(1)
++        lock.flock(mine, lock.LOCK_EX | lock.LOCK_NB)
++        assert mine.tell() == 1                             # the position is kept
++        assert list(fake.held)[0][1] == lock.OFFSET         # far past the end, where no reader looks
++        with pytest.raises(BlockingIOError):
++            lock.flock(theirs, lock.LOCK_EX | lock.LOCK_NB)
++        fd = os.open(path, os.O_RDONLY)                     # control.locked_elsewhere's way of looking
++        try:
++            with pytest.raises(OSError):
++                lock.flock(fd, lock.LOCK_SH | lock.LOCK_NB)
++        finally:
++            os.close(fd)
++        lock.flock(mine, lock.LOCK_UN)
++        lock.flock(theirs, lock.LOCK_SH | lock.LOCK_NB)
++        lock.flock(theirs, lock.LOCK_UN)
++        assert not fake.held
++
++
++def test_fcntl_module_on_windows(monkeypatch):
++    monkeypatch.setattr(oscompat, "WINDOWS", True)
++    monkeypatch.setitem(sys.modules, "fcntl", None)        # import fcntl raises ImportError, as on Windows
++    assert oscompat.fcntl_module() is oscompat.WinFcntl
++
++
++def test_session_lock_works_with_the_windows_locks(monkeypatch, tmp_path):
++    """workbench.locked() and session.trash() use the same module-level choice; with WinFcntl a held session lock
++    is seen, and a free one is not."""
++    fake = FakeMsvcrt()
++    monkeypatch.setitem(sys.modules, "msvcrt", fake)
++    monkeypatch.setitem(sys.modules, "fcntl", None)
++    monkeypatch.setattr(oscompat, "WINDOWS", True)
++    from freehand import workbench
++    d = tmp_path / "s1"
++    (d / ".state").mkdir(parents=True)
++    (d / ".state" / "session.lock").write_text("")
++    assert workbench.locked(d) is False
++    with open(d / ".state" / "session.lock", "a+") as held:
++        oscompat.WinFcntl.flock(held, oscompat.WinFcntl.LOCK_EX | oscompat.WinFcntl.LOCK_NB)
++        assert workbench.locked(d) is True
++
++
++# ---- call sites -------------------------------------------------------------------------------------------------- #
++def test_hooks_use_git_bash_on_windows(windows):
++    from freehand import hooks
++    windows.setattr(oscompat, "find_git_bash", lambda *a, **k: r"C:\Git\bin\bash.exe")
++    assert hooks._hook_argv("echo hi") == ([r"C:\Git\bin\bash.exe", "-c", "echo hi"], False)
++
++
++@pytest.mark.skipif(sys.platform == "win32", reason="POSIX behaviour")
++def test_hooks_use_the_system_shell_on_posix():
++    from freehand import hooks
++    assert hooks._hook_argv("echo hi") == ("echo hi", True)
++
++
++def test_mcp_command_with_a_windows_path(windows):
++    from freehand import workbench
++    argv, env = workbench.parse_mcp(r'C:\Tools\mcp\server.exe --root "C:\My Projects\x"', "A=1")
++    assert argv == [r"C:\Tools\mcp\server.exe", "--root", r"C:\My Projects\x"] and env == {"A": "1"}
++
++
++def test_session_environment_names_git_bash(windows, tmp_path):
++    from freehand import session
++    windows.setattr(subprocess, "run", lambda *a, **k: types.SimpleNamespace(returncode=1, stdout="", stderr=""))
++    text = session.environment(tmp_path)
++    assert "Git Bash" in text
++
++
++def test_run_shell_uses_the_platform_layer(monkeypatch, tmp_path):
++    from freehand import inputs
++    seen = {}
++
++    class P:
++        pid, returncode = 1, 0
++        stdout = types.SimpleNamespace(read1=lambda n: b"")
++
++        def wait(self, *a):
++            return 0
++
++    def popen(argv, **kwargs):
++        seen.update(argv=argv, **kwargs)
++        return P()
++    monkeypatch.setattr(oscompat, "WINDOWS", True)
++    monkeypatch.setattr(oscompat, "find_git_bash", lambda *a, **k: r"C:\Git\bin\bash.exe")
++    for name, value in (("CREATE_NEW_PROCESS_GROUP", 0x200), ("CREATE_NO_WINDOW", 0x08000000)):
++        monkeypatch.setattr(subprocess, name, value, raising=False)
++    monkeypatch.setattr(subprocess, "STARTUPINFO", FakeStartupInfo, raising=False)
++    monkeypatch.setattr(inputs.subprocess, "Popen", popen)
++    assert inputs.run_shell("dir", tmp_path)[0] == 0
++    assert seen["argv"] == [r"C:\Git\bin\bash.exe", "-lc", "dir"] and "creationflags" in seen
++
++
++# ---- terminals --------------------------------------------------------------------------------------------------- #
++class FakePty:
++    def __init__(self, argv, cwd, env, dimensions):
++        self.argv, self.cwd, self.env, self.size = argv, cwd, env, dimensions
++        self.pid, self.exitstatus, self.alive = 4321, None, True
++        self.chunks, self.written = ["hello ", "world"], []
++
++    def read(self, size):
++        if self.chunks:
++            return self.chunks.pop(0)
++        if not self.alive:
++            raise EOFError
++        import time
++        time.sleep(0.01)
++        return ""
++
++    def write(self, text):
++        self.written.append(text)
++
++    def setwinsize(self, rows, cols):
++        self.size = (rows, cols)
++
++    def isalive(self):
++        return self.alive
++
++    def terminate(self, force=False):
++        self.alive, self.exitstatus = False, 1
++
++
++def test_windows_terminal(monkeypatch, tmp_path):
++    import time
++    from freehand import terminals_win
++    made = []
++    monkeypatch.setattr(oscompat, "find_git_bash", lambda *a, **k: r"C:\Git\bin\bash.exe")
++    killed = []
++    monkeypatch.setattr(oscompat, "kill_group", lambda pid: killed.append(pid))
++    monkeypatch.delenv("FREEHAND_TERMINAL_SHELL", raising=False)
++    term = terminals_win.Terminal(tmp_path, "s1", spawn=lambda *a, **k: made.append(FakePty(*a, **k)) or made[-1])
++    pty = made[0]
++    assert pty.argv == [r"C:\Git\bin\bash.exe", "--login", "-i"] and pty.cwd == str(tmp_path)
++    assert pty.env["TERM"] == "xterm-256color" and pty.env["CHERE_INVOKING"] == "1"
++    end = time.time() + 2
++    while "world" not in term.read()["output"] and time.time() < end:
++        time.sleep(0.01)
++    state = term.read()
++    assert state["output"] == "hello world" and state["exit"] is None and state["owner"] == "s1"
++    term.write("ls\r")
++    assert pty.written == ["ls\r"]
++    term.resize(1000, 1)
++    assert pty.size == (200, 10)
++    with pytest.raises(ValueError):
++        term.write("x" * 70000)
++    term.close()
++    assert killed == [4321] and term.read()["exit"] == 1
++    with pytest.raises(ValueError, match="exited"):
++        term.write("again")
++
++
++def test_windows_terminal_shell_choice(monkeypatch):
++    from freehand import terminals_win
++    assert terminals_win.terminal_shell({"FREEHAND_TERMINAL_SHELL": "pwsh.exe"}) == ["pwsh.exe"]
++    monkeypatch.setattr(oscompat, "find_git_bash", lambda *a, **k: None)
++    assert terminals_win.terminal_shell({}) == ["powershell.exe", "-NoLogo"]
++
++
++def test_windows_terminal_needs_pywinpty(monkeypatch, tmp_path):
++    from freehand import terminals_win
++    monkeypatch.setitem(sys.modules, "winpty", None)
++    with pytest.raises(ValueError, match="pywinpty"):
++        terminals_win.Terminal(tmp_path, "s1")
++
++
++def test_runtime_still_loads_on_its_own(tmp_path):
++    """The runtime folder is copied into task containers and run as a script: oscompat must go with it."""
++    import importlib.util
++    root = Path(__file__).resolve().parent.parent / "src" / "freehand" / "runtime"
++    done = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import agent; "
++                           "print(agent._oscompat.__name__)", str(root)], capture_output=True, text=True,
++                          cwd=tmp_path, env={**os.environ, "PYTHONPATH": ""})
++    assert done.returncode == 0, done.stderr
++    assert done.stdout.strip() == "oscompat"
++    assert importlib.util.find_spec("freehand.runtime.oscompat") is not None
++
++
++def test_wsl_launcher_is_recognised():
++    assert oscompat._is_wsl_launcher(r"C:\Windows\System32\bash.exe")
++    assert oscompat._is_wsl_launcher(r"C:\Users\sam\AppData\Local\Microsoft\WindowsApps\bash.exe")
++    assert not oscompat._is_wsl_launcher(r"C:\Program Files\Git\bin\bash.exe")
+diff --git a/uv.lock b/uv.lock
+index ae44a1e..6dac872 100644
+--- a/uv.lock
++++ b/uv.lock
+@@ -3,13 +3,13 @@ revision = 5
+ requires-python = ">=3.10"
+ resolution-markers = [
+     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten'",
++    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten'",
+     "python_full_version == '3.14.*' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten'",
+     "python_full_version >= '3.14' and platform_python_implementation == 'PyPy' and sys_platform == 'emscripten'",
+-    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'emscripten'",
+-    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten'",
+     "python_full_version == '3.14.*' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten'",
+     "python_full_version >= '3.14' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten'",
+-    "(python_full_version >= '3.11' and python_full_version < '3.14' and sys_platform != 'emscripten') or (python_full_version == '3.11.*' and sys_platform == 'emscripten')",
++    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'emscripten'",
++    "python_full_version == '3.11.*' or (python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform != 'emscripten')",
+     "python_full_version < '3.11'",
+ ]
+ 
+@@ -446,6 +446,7 @@ source = { editable = "." }
+ dependencies = [
+     { name = "anthropic" },
+     { name = "prompt-toolkit" },
++    { name = "pywinpty", marker = "sys_platform == 'win32'" },
+     { name = "rich" },
+ ]
+ 
+@@ -469,6 +470,7 @@ requires-dist = [
+     { name = "prompt-toolkit", specifier = ">=3.0.43" },
+     { name = "pyflakes", marker = "extra == 'dev'", specifier = ">=3" },
+     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
++    { name = "pywinpty", marker = "sys_platform == 'win32'", specifier = ">=2.0.14" },
+     { name = "rich", specifier = ">=13.7" },
+ ]
+ provides-extras = ["dev", "copilot", "vertex"]
+@@ -814,11 +816,11 @@ version = "3.12"
+ source = { registry = "https://pypi.org/simple" }
+ resolution-markers = [
+     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten'",
+-    "python_full_version == '3.14.*' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten'",
+-    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'emscripten'",
+     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten'",
++    "python_full_version == '3.14.*' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten'",
+     "python_full_version == '3.14.*' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten'",
+-    "(python_full_version >= '3.11' and python_full_version < '3.14' and sys_platform != 'emscripten') or (python_full_version == '3.11.*' and sys_platform == 'emscripten')",
++    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'emscripten'",
++    "python_full_version == '3.11.*' or (python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform != 'emscripten')",
+ ]
+ sdist = { url = "https://files.pythonhosted.org/packages/cb/27/eeb9f307bf07060f3d9f9aa0fb8c15b01bdfded0a941e4b2719c7f94cacd/pycparser-3.12.tar.gz", hash = "sha256:f03387877eab82ce01bbdfd0ba7252ee55a90b1c708d5129e2ce915475cf1db6", size = 158785, upload-time = "2026-10-22T13:40:03.56Z" }
+ wheels = [
+@@ -1035,6 +1037,30 @@ wheels = [
+     { url = "https://files.pythonhosted.org/packages/2f/a9/52b89563d154433d79b51ed1eb4842bf7334cb2696891a7fe135618853d7/python_dateutil-4.0.0-py3-none-any.whl", hash = "sha256:a5e246f79eb80475e691bf93862cead98decd8a498cf53ba0516fcdc0f50dc1c", size = 92853, upload-time = "2026-11-01T07:02:40.797Z" },
+ ]
+ 
++[[package]]
++name = "pywinpty"
++version = "3.1.2"
++source = { registry = "https://pypi.org/simple" }
++sdist = { url = "https://files.pythonhosted.org/packages/0c/22/92b945dd2975275eb21e938524f265bc55a0f2c009de64c2cce6c7f1abc1/pywinpty-3.1.2.tar.gz", hash = "sha256:03e2d2abe7c0df64db354233c83479b2b43d9fdd1badceea994259ca3819b203", size = 38361, upload-time = "2026-10-28T22:48:55.321Z" }
++wheels = [
++    { url = "https://files.pythonhosted.org/packages/ef/f8/19ad3038bca2ffc0cc54b143a05542b873523ad4b249d7e52f753c9ef3be/pywinpty-3.1.2-cp310-cp310-win_amd64.whl", hash = "sha256:197cb43a5a1c6ed5836907fdcb3f008883386bcdaa05ae0cfdf4848b3624e237", size = 2110723, upload-time = "2026-10-28T22:54:38.837Z" },
++    { url = "https://files.pythonhosted.org/packages/6d/0b/0272bfbcec4bf0242b66eb4118392c4c98b7a52ececb639ad79e1132fc58/pywinpty-3.1.2-cp310-cp310-win_arm64.whl", hash = "sha256:6b351d5853e0899179f1e82a53c5ebd0d6ea8dca023f1b7f7082f2837002018a", size = 833429, upload-time = "2026-10-28T22:52:34.676Z" },
++    { url = "https://files.pythonhosted.org/packages/95/51/8888f89c6bfe07fd8be731d3de26a3ca52d06c7a5094168ff39f3e004637/pywinpty-3.1.2-cp311-cp311-win_amd64.whl", hash = "sha256:a58997fa8519694725dca4a297aa7bebada3675263742cfb12fbc5eb09d466e7", size = 2110672, upload-time = "2026-10-28T22:55:01.032Z" },
++    { url = "https://files.pythonhosted.org/packages/51/1c/334a3a97c715bf5427e5c0ead0ff07d4d02d352c39aa1a7b5bd7122069c4/pywinpty-3.1.2-cp311-cp311-win_arm64.whl", hash = "sha256:0cd10bc1a08dbb92c8d951f042c93510394862e08a7d1e5d5a3514f798cfdb0e", size = 833463, upload-time = "2026-10-28T22:54:26.745Z" },
++    { url = "https://files.pythonhosted.org/packages/ce/dd/e5ee2cc1295fc76ad8cd26ae4ec001358edbc9d4c4e7a465c136133d38cf/pywinpty-3.1.2-cp312-cp312-win_amd64.whl", hash = "sha256:220e30a8cccd7f0be3356d4e3e56fdcda2ae45edc1de526b440c4031fe9308da", size = 2107962, upload-time = "2026-10-28T22:54:17.103Z" },
++    { url = "https://files.pythonhosted.org/packages/2e/69/5721b80a1963887e539dc60eb46ea2e0f5edd6adb268b5dfa7bd15be46c6/pywinpty-3.1.2-cp312-cp312-win_arm64.whl", hash = "sha256:50e6504a1d616542036221e3ae38363600b6839f958142c1950a661c938b3a1e", size = 831097, upload-time = "2026-10-28T22:53:35.606Z" },
++    { url = "https://files.pythonhosted.org/packages/44/45/d6fbce17940d8ed00d59d5fb5add752996a17e8018914f69fffc8a23209b/pywinpty-3.1.2-cp313-cp313-win_amd64.whl", hash = "sha256:d968dc4300b497f048318387781ed9931dc0038815f25b4f642a1749448769cb", size = 2107365, upload-time = "2026-10-28T22:54:34.237Z" },
++    { url = "https://files.pythonhosted.org/packages/db/86/94b3adadfea3304a8105ff8462024bfd9dd47af4915464ca4d25950773b1/pywinpty-3.1.2-cp313-cp313-win_arm64.whl", hash = "sha256:804e90d912ba17a246972209c6ae0358ef7c9fe958c2e5388183521113e9131e", size = 830592, upload-time = "2026-10-28T22:52:07.044Z" },
++    { url = "https://files.pythonhosted.org/packages/0d/c6/c6c174b6ef198de4057ea6ec5a653ae42e7f1505d84f34dad824e833b066/pywinpty-3.1.2-cp314-cp314-win_amd64.whl", hash = "sha256:980af688956fe78c87882682732e6eea45aa0b8d10a9628812e95878264d5204", size = 2107056, upload-time = "2026-10-28T22:52:01.07Z" },
++    { url = "https://files.pythonhosted.org/packages/41/69/01fb5ce4e563ff60d8093812a5e70a3234362b38f77edeb2f1d89057b73c/pywinpty-3.1.2-cp314-cp314-win_arm64.whl", hash = "sha256:81d83678211cc6f8cd2954e98a8a18d8e5de1e0666900a1df8da70f33572d34d", size = 830669, upload-time = "2026-10-28T22:50:42.715Z" },
++    { url = "https://files.pythonhosted.org/packages/d6/f7/c6f81de3c60a93cb8357c4f86a5539d914539a46507f16b8abc3090d1aaa/pywinpty-3.1.2-cp314-cp314t-win_amd64.whl", hash = "sha256:fe0abcffd095642c78ba7c6abf4cc8129dce9568e97a1c9194eea23383d0de29", size = 2107220, upload-time = "2026-10-28T22:54:08.299Z" },
++    { url = "https://files.pythonhosted.org/packages/a1/17/84bbe1a907417ae4971394f2ef48b62ac738f01e5bd61f0b0ba84838c37b/pywinpty-3.1.2-cp314-cp314t-win_arm64.whl", hash = "sha256:30235f396856fbc03c9bb181b4e27bf50f7b355e432e5731729063d920a09867", size = 830569, upload-time = "2026-10-28T22:52:56.057Z" },
++    { url = "https://files.pythonhosted.org/packages/f7/f9/f1dee749c60f19cb4cfb89b5dac5b13ca9689091e8f13498d4d7649c30c8/pywinpty-3.1.2-cp315-cp315-win_amd64.whl", hash = "sha256:b8c47556fbf19595898dd75f45763072ff1160b080eefabeae8cc43c5acbd720", size = 2107342, upload-time = "2026-10-28T22:54:57.49Z" },
++    { url = "https://files.pythonhosted.org/packages/83/fb/50e01614512e79abd5af65cc380d6d470062794a5ae4fb49fb683d661d09/pywinpty-3.1.2-cp315-cp315-win_arm64.whl", hash = "sha256:7af19f25e769f0c70f5920ce0964c508abdfe01e676cf05d5ed935848d8c782e", size = 830854, upload-time = "2026-10-28T22:54:06.899Z" },
++    { url = "https://files.pythonhosted.org/packages/0a/37/76b4b8e9b1101659ba2363b80597309505a93238233ec101dc2b84488c8f/pywinpty-3.1.2-cp315-cp315t-win_amd64.whl", hash = "sha256:ed5c5ca288001590fbf1d5a52c6389f0f6ae7e4751bdc8b2f8f9c7249f266f9b", size = 2107530, upload-time = "2026-10-28T22:55:40.54Z" },
++    { url = "https://files.pythonhosted.org/packages/15/62/f1109ffb61549598f519bdf802bf1b3123736d059940b192d1d088c68ede/pywinpty-3.1.2-cp315-cp315t-win_arm64.whl", hash = "sha256:0a40537712279ed74d5884b1af9037add1ed4b2e2339e9152268b582abad3a57", size = 830724, upload-time = "2026-10-28T22:56:12.712Z" },
++]
++
+ [[package]]
+ name = "requests"
+ version = "2.34.2"

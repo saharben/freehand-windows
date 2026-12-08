@@ -1,0 +1,134 @@
+# SPDX-FileCopyrightText: 2026 ADADP AI LTD
+# SPDX-License-Identifier: MIT
+<#
+.SYNOPSIS
+  Builds the unofficial native Windows x64 installer of FreeHand (desktop app + frozen CLI), locally or in CI.
+
+.DESCRIPTION
+  Clones microsoft/FreeHand at -Ref, applies patches/freehand-windows-native.patch, runs the required tests,
+  freezes the CLI with PyInstaller and builds the NSIS installer with electron-builder (--publish never).
+  Writes to -OutDir: the installer, its .blockmap, latest.yml (the updater's metadata), SHA256SUMS.txt and logs/.
+  Nothing is published or pushed. Unofficial community build; not affiliated with Microsoft.
+
+  Needs Git for Windows, Node.js 22.12+ and uv (-InstallMissing installs them with winget).
+
+.EXAMPLE
+  powershell -ExecutionPolicy Bypass -File scripts\Build-FreehandWindows.ps1 -Ref v0.1.3 -InstallMissing
+#>
+[CmdletBinding()]
+param(
+  [string] $Ref = "v0.1.3",
+  # The app version: <upstream>-win.<n> for releases. Local builds default to <upstream>-win.0, which every release
+  # of the same upstream version updates.
+  [string] $Version = "",
+  [string] $Patch = (Join-Path $PSScriptRoot "..\patches\freehand-windows-native.patch"),
+  [string] $WorkDir = (Join-Path $env:USERPROFILE "freehand-win-build"),
+  [string] $OutDir = "",
+  [switch] $InstallMissing,
+  [switch] $SkipTests,
+  # Also run upstream's whole Python suite, for information only (much of it was written for POSIX)
+  [switch] $FullSuite
+)
+$ErrorActionPreference = "Stop"
+Set-StrictMode -Version Latest
+$PSNativeCommandUseErrorActionPreference = $false
+
+function Step($text) { Write-Host "`n==> $text" -ForegroundColor Cyan }
+function Run([string] $What, [scriptblock] $Block, [string] $Log = "") {
+  $ErrorActionPreference = "Continue"            # a native tool writing to stderr is not a failure; its exit code is
+  if ($Log) { & $Block 2>&1 | Tee-Object -FilePath $Log -Append | Out-Host } else { & $Block }
+  if ($LASTEXITCODE) { throw "$What failed (exit $LASTEXITCODE)" }
+}
+function Need($name, $winget, $text) {
+  if (-not (Get-Command $name -ErrorAction SilentlyContinue)) {
+    if ($InstallMissing) {
+      Write-Host "Installing $name with winget ($winget)..."
+      winget install --id $winget -e --accept-source-agreements --accept-package-agreements
+      $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
+    }
+    if (-not (Get-Command $name -ErrorAction SilentlyContinue)) { throw "$name is required. $text" }
+  }
+}
+
+$Patch = (Resolve-Path $Patch).Path
+if (-not $OutDir) { $OutDir = Join-Path $WorkDir "release-artifacts" }
+New-Item -ItemType Directory -Force -Path $WorkDir, $OutDir | Out-Null
+$OutDir = (Resolve-Path $OutDir).Path
+$Logs = Join-Path $OutDir "logs"
+New-Item -ItemType Directory -Force -Path $Logs | Out-Null
+$upstream = $Ref -replace '^v', ''
+if (-not $Version) {
+  $Version = if ($upstream -match '-') { "$upstream.win.0" } else { "$upstream-win.0" }
+}
+if ($Version -notmatch '^\d+\.\d+\.\d+-([0-9A-Za-z.-]+\.)?win\.\d+$') { throw "Version must look like 0.1.3-win.1, not $Version" }
+
+Step "Checking prerequisites"
+Need git  "Git.Git"           "Install Git for Windows: https://gitforwindows.org/"
+Need node "OpenJS.NodeJS.LTS" "Install Node.js 22.12 or later: https://nodejs.org/"
+Need uv   "astral-sh.uv"      "Install uv: https://docs.astral.sh/uv/"
+$nodeVersion = [version]((node --version).TrimStart("v"))
+if ($nodeVersion -lt [version]"22.12.0") { throw "Node.js $nodeVersion is too old; 22.12 or later is needed." }
+$gitRoot = Split-Path (Split-Path (Get-Command git).Source -Parent) -Parent
+$bash = @((Join-Path $gitRoot "bin\bash.exe"), (Join-Path $env:ProgramFiles "Git\bin\bash.exe")) |
+  Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $bash) { throw "Git for Windows' bash.exe was not found. FreeHand needs it to run commands." }
+Write-Host "FreeHand $Ref -> $Version | git $((git --version)) | node $nodeVersion | $((uv --version)) | bash $bash"
+
+Step "Getting microsoft/FreeHand $Ref"
+$src = Join-Path $WorkDir "FreeHand-$Ref"
+if (Test-Path $src) { Remove-Item -Recurse -Force $src }
+Run "git clone" { git -c core.autocrlf=false -c advice.detachedHead=false clone --quiet --depth 1 --branch $Ref https://github.com/microsoft/FreeHand.git $src }
+Push-Location $src
+try {
+  Step "Applying the Windows port patch"
+  Run "Applying the patch" { git -c core.autocrlf=false apply --verbose --whitespace=nowarn $Patch } (Join-Path $Logs "patch-apply.log")
+
+  $env:PYTHONUTF8 = "1"
+  Step "Installing Python dependencies (uv, Python 3.12)"
+  Run "uv sync" { uv sync --python 3.12 --extra dev } (Join-Path $Logs "uv-sync.log")
+
+  Step "Installing Node dependencies"
+  Push-Location desktop
+  try { Run "npm ci" { npm ci --no-audit --no-fund } (Join-Path $Logs "npm-ci.log") } finally { Pop-Location }
+
+  if (-not $SkipTests) {
+    Step "Required tests: the Windows port and the updater"
+    Run "Windows port tests" { uv run --no-sync pytest -q -p no:cacheprovider tests/test_windows_port.py tests/test_windows_no_console.py } (Join-Path $Logs "tests-required.log")
+    Run "Updater tests" { node --test tests/desktop_updates_windows.js tests/desktop_updates.js tests/desktop_release_updates.js } (Join-Path $Logs "tests-required.log")
+    if ($FullSuite) {
+      Step "Upstream's whole suite (information only)"
+      $ErrorActionPreference = "Continue"
+      uv run --no-sync pytest -q -p no:cacheprovider -m "not browser" tests 2>&1 |
+        Tee-Object -FilePath (Join-Path $Logs "tests-full-suite.log") | Select-Object -Last 40 | Out-Host
+      $global:LASTEXITCODE = 0
+      $ErrorActionPreference = "Stop"
+    }
+  }
+
+  Step "Freezing the CLI (PyInstaller)"
+  Run "PyInstaller bundle" { uv run --with pyinstaller python desktop/scripts/bundle-cli.py } (Join-Path $Logs "bundle-cli.log")
+
+  Step "Building the installer (electron-builder, NSIS x64, $Version)"
+  Push-Location desktop
+  try {
+    $env:CSC_IDENTITY_AUTO_DISCOVERY = "false"
+    $env:FREEHAND_WIN_VERSION = $Version
+    Run "electron-builder" { npx electron-builder --config electron-builder.win.js --win nsis --x64 --publish never } (Join-Path $Logs "electron-builder.log")
+  } finally { Pop-Location; Remove-Item Env:FREEHAND_WIN_VERSION -ErrorAction SilentlyContinue }
+
+  $built = Join-Path $src "desktop\release-win"
+  $exe = "Freehand-Unofficial-Windows-$Version-x64-Setup.exe"
+  foreach ($name in @($exe, "$exe.blockmap", "latest.yml")) {
+    if (-not (Test-Path (Join-Path $built $name))) { throw "electron-builder did not produce $name" }
+    Copy-Item (Join-Path $built $name) $OutDir -Force
+  }
+  $sums = foreach ($name in @($exe, "$exe.blockmap", "latest.yml")) {
+    "{0}  {1}" -f (Get-FileHash (Join-Path $OutDir $name) -Algorithm SHA256).Hash.ToLower(), $name
+  }
+  $sums | Set-Content -Encoding ascii (Join-Path $OutDir "SHA256SUMS.txt")
+  Set-Content -Encoding ascii (Join-Path $OutDir "BUILD-INFO.txt") "upstream=$Ref`nversion=$Version`nupstream_commit=$((git rev-parse HEAD))"
+  Step "Done"
+  $sums | ForEach-Object { Write-Host $_ }
+  Write-Host "Output: $OutDir"
+  Write-Host "The installer is unsigned: SmartScreen will warn (More info -> Run anyway)."
+} finally { Pop-Location }

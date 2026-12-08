@@ -1,0 +1,72 @@
+# SPDX-FileCopyrightText: 2026 ADADP AI LTD
+# SPDX-License-Identifier: MIT
+<#
+.SYNOPSIS
+  Smoke-tests a built installer: silent per-user install, freehand.exe --version, the background server (ping and
+  shutdown), the desktop app's own smoke check, then a silent uninstall. For CI runners and throwaway machines.
+#>
+[CmdletBinding()]
+param([Parameter(Mandatory = $true)] [string] $Installer)
+$ErrorActionPreference = "Stop"
+Set-StrictMode -Version Latest
+$Installer = (Resolve-Path $Installer).Path
+$name = "Freehand (Unofficial Windows)"
+
+function WaitProcess([string] $File, [string[]] $Arguments, [int] $Seconds, [hashtable] $Environment = @{}) {
+  $info = New-Object System.Diagnostics.ProcessStartInfo $File
+  foreach ($a in $Arguments) { [void]$info.ArgumentList.Add($a) }
+  $info.UseShellExecute = $false
+  foreach ($k in $Environment.Keys) { $info.Environment[$k] = $Environment[$k] }
+  $p = [System.Diagnostics.Process]::Start($info)
+  if (-not $p.WaitForExit($Seconds * 1000)) { $p.Kill($true); throw "$File timed out after $Seconds s" }
+  return $p.ExitCode
+}
+
+Write-Host "==> Silent install: $Installer"
+$code = WaitProcess $Installer @("/S", "/currentuser") 300
+if ($code -ne 0) { throw "Installer exited with $code" }
+$app = Get-ChildItem (Join-Path $env:LOCALAPPDATA "Programs") -Recurse -Filter "$name.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+if (-not $app) { throw "The app was not installed under %LOCALAPPDATA%\Programs" }
+$dir = $app.DirectoryName
+Write-Host "Installed in $dir"
+foreach ($f in @("LICENSE.txt", "NOTICE-UNOFFICIAL.txt", "resources\app-update.yml", "resources\freehand\freehand.exe")) {
+  if (-not (Test-Path (Join-Path $dir $f))) { throw "Missing installed file: $f" }
+}
+$feed = Get-Content -Raw (Join-Path $dir "resources\app-update.yml")
+if ($feed -notmatch "owner: saharben" -or $feed -notmatch "repo: freehand-windows") { throw "app-update.yml points elsewhere:`n$feed" }
+
+$cli = Join-Path $dir "resources\freehand\freehand.exe"
+$fhHome = Join-Path ($(if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { $env:TEMP })) "fh-smoke-home"
+New-Item -ItemType Directory -Force -Path $fhHome | Out-Null
+$env:FREEHAND_HOME = $fhHome
+
+Write-Host "==> freehand.exe --version"
+& $cli --version
+if ($LASTEXITCODE) { throw "freehand.exe --version failed" }
+
+Write-Host "==> Background server: start, ping, shutdown"
+$line = & $cli web --background | Select-Object -First 1
+if ($LASTEXITCODE) { throw "freehand.exe web --background failed" }
+$server = $line | ConvertFrom-Json
+$url = [Uri]$server.url
+$token = ($server.url -split "token=")[1]
+$base = "$($url.Scheme)://$($url.Authority)"
+$ping = Invoke-RestMethod -Uri "$base/api/ping" -Headers @{ Authorization = "Bearer $token" } -TimeoutSec 20
+Write-Host ("ping: " + ($ping | ConvertTo-Json -Compress))
+try {
+  Invoke-RestMethod -Method Post -Uri "$base/api/shutdown" -Headers @{ Authorization = "Bearer $token" } `
+    -ContentType "application/json" -Body "{}" -TimeoutSec 20 | Out-Null
+} catch { Write-Host "shutdown answered: $($_.Exception.Message)" }
+
+Write-Host "==> Desktop app smoke check (FREEHAND_DESKTOP_SMOKE=1)"
+$code = WaitProcess $app.FullName @() 180 @{ FREEHAND_DESKTOP_SMOKE = "1"; FREEHAND_HOME = $fhHome }
+Write-Host "app smoke exit code: $code"
+if ($code -ne 0) { throw "The desktop app's smoke check failed ($code)" }
+Get-Process -Name freehand -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+
+Write-Host "==> Silent uninstall"
+$uninstaller = Get-ChildItem $dir -Filter "Uninstall*.exe" | Select-Object -First 1
+$code = WaitProcess $uninstaller.FullName @("/S", "/currentuser") 300
+Start-Sleep -Seconds 5
+if (Test-Path (Join-Path $dir "$name.exe")) { throw "Uninstall left the app behind ($code)" }
+Write-Host "Smoke test passed."
