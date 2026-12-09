@@ -1,6 +1,6 @@
 # Freehand: overview and manual
 
-This manual has four parts: what Freehand is, what the unofficial Windows build adds, a few recommended workflows, and short troubleshooting notes. It describes upstream FreeHand v0.1.4 and the unofficial Windows build 0.1.4-win.1.
+This manual has four parts: what Freehand is, what the unofficial Windows build adds, a few recommended workflows, and short troubleshooting notes. It describes upstream FreeHand v0.1.4 and the unofficial Windows build 0.1.4-win.2. A Hebrew version of this manual, [FREEHAND-MANUAL.he.md](FREEHAND-MANUAL.he.md), opens in the app when the language is Hebrew.
 
 ## Contents
 
@@ -52,7 +52,7 @@ flowchart TD
 - Git in the app: status, diffs, stage, commit, branches, fetch, pull, push, and pull requests through `gh`.
 - Worktrees, an integrated terminal, and previews of files and local sites.
 - Sessions: search, rename, pin, archive, export as a web page, and a trash you can restore from.
-- New in v0.1.4: math in replies renders better, you can step and swipe between images in the preview, and undo and rewind keep your own edits. ACP sessions (`freehand acp`) let editors and other tools drive Freehand with per-session MCP servers, but they are not available in the Windows build yet. The browser interface no longer keeps its sign-in token in a cookie: the page removes it from the address and sends it in a header (upstream #289).
+- New in v0.1.4: math in replies renders better, you can step and swipe between images in the preview, and undo and rewind keep your own edits. ACP sessions (`freehand acp`) let editors and other tools drive Freehand with per-session MCP servers. They also work in the Windows build since win.2. The browser interface no longer keeps its sign-in token in a cookie: the page removes it from the address and sends it in a header (upstream #289).
 
 ### Settings sections
 
@@ -138,6 +138,7 @@ The app only reads releases from saharben/freehand-windows, never Microsoft's re
 
 - **Git Bash.** The model's commands, `!commands` and hooks run in Git for Windows' `bash.exe`. WSL's `bash.exe` is never used. Windows paths look like `/c/...` inside that shell.
 - **ConPTY.** The integrated terminal uses Windows' ConPTY through `pywinpty`.
+- **ACP.** `freehand acp` runs on Windows like on Linux and macOS: JSON-RPC over stdin and stdout. Windows pipes can't be polled, so a background thread reads stdin, and writes block. Its session MCP servers start hidden in a process group of their own and are stopped with `taskkill /T`.
 - **Hidden consoles.** Background processes (git, bash, hooks, MCP servers) start without a console, so no window flashes. Since win.2, the launcher the desktop app starts has no console at all.
 
 ### Features added by the Windows build
@@ -152,7 +153,7 @@ The app only reads releases from saharben/freehand-windows, never Microsoft's re
 | About | **Help → About Freehand** | The build's version, the upstream tag and commit, the unofficial notice, the repository link, and buttons for the licenses and notices. |
 | Updates | **Help → Check for Updates…** | Checks this repository's releases now. |
 | Freehand Manual | **Help → Freehand Manual** (`F1`), or Settings → **Freehand Manual** → **Open the manual** | Opens this manual in a window of its own. It works offline: the Markdown viewer and its Mermaid diagrams are bundled with the app, nothing is loaded from the internet. The Contents list on the left and the `#` links jump within the page, web links open in your default browser, and the colours follow the app's theme. |
-| Hebrew | Settings → **Appearance** → **Language** → **עברית** | Translates the interface text (sidebar, settings, panels, buttons, tooltips). Names such as Freehand, MCP, GitHub, Git, gh, `SKILL.md` and `AGENTS.md` stay in English. Right-to-left layout is not done yet; the composer box detects text direction as you type. The conversation itself and this manual stay in English. |
+| Hebrew | Settings → **Appearance** → **Language** → **עברית** | Translates the interface text (sidebar, settings, panels, buttons, tooltips). Names such as Freehand, MCP, GitHub, Git, gh, `SKILL.md` and `AGENTS.md` stay in English. The desktop menus (File, Edit, View, Window, Help), the tray menu, the update and recovery dialogs and the **About Freehand** window follow the language too, and the menus change at once when you switch. The manual opens in Hebrew (`FREEHAND-MANUAL.he.md`), laid out right to left in its own window, with code and diagrams left to right; it falls back to English if the file is missing. The app's page is still laid out left to right (the composer box detects text direction as you type), and the conversation itself stays in English. |
 
 ```mermaid
 flowchart TD
@@ -181,6 +182,7 @@ A release is named `<upstream version>-win.<n>` and tagged `v<version>`. For exa
 | 0.1.3-win.3 | 9 Dec 2026 | Import… sends a `.zip` to the skill installer and refuses binary files. CI drives the Skills page |
 | 0.1.3-win.4 | 9 Dec 2026 | **Help → Freehand Manual** (`F1`) and Settings → **Freehand Manual**: this manual in an offline viewer with diagrams. Hebrew (עברית) in Settings → Appearance → Language |
 | 0.1.4-win.1 | 9 Dec 2026 | Based on FreeHand v0.1.4: the token-in-cookie security fix, math and image preview, undo that keeps your edits. The Windows patch is ported to its bundled-CLI MCP workers; `freehand acp` is not available yet |
+| 0.1.4-win.2 | 9 Dec 2026 | `freehand acp` (ACP sessions) works on Windows. Hebrew now covers the desktop menus, tray, dialogs and About window, 138 more interface strings, and a Hebrew manual (right to left in the viewer) |
 
 ### Where data and secrets live
 
@@ -195,12 +197,12 @@ A release is named `<upstream version>-win.<n>` and tagged `v<version>`. For exa
 
 - The model's shell is Git Bash, where paths look like `/c/...`.
 - Persistent MCP servers restart on every call.
-- `freehand acp` (ACP sessions, new in v0.1.4) does not run on Windows yet and says so.
+- ACP on Windows writes to its client with blocking writes, so a client that stops reading can stall it; on Linux and macOS it detects that and stops.
 - You can't paste a clipboard image in the terminal interface, and the terminal theme can't detect the background colour.
 - The MCP installer runs the server's code, so add only servers you trust. Only stdio packages and remotes are supported, and a command guessed from a repository may need editing.
 - winget installs can ask for Windows permission, and Freehand may need a restart to see a newly installed tool.
 - Nothing is code-signed.
-- Hebrew has no right-to-left layout: the page is still laid out left to right. The menu bar (File, Edit, View, Help) and the dialogs of the desktop shell stay in English, as do the Windows-only installers' longer explanatory paragraphs.
+- Hebrew is laid out right to left only in the manual window. The app's page and the native About and update dialogs are laid out left to right, and some longer explanatory paragraphs are still in English.
 
 ---
 

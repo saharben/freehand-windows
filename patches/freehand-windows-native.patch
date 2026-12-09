@@ -1,8 +1,8 @@
 diff --git a/.gitignore b/.gitignore
-index 459835c..409481b 100644
+index 459835c..b898d2e 100644
 --- a/.gitignore
 +++ b/.gitignore
-@@ -16,4 +16,9 @@ node_modules/
+@@ -16,4 +16,10 @@ node_modules/
  
  # Self-contained desktop CLI build output
  /desktop/runtime/
@@ -12,9 +12,10 @@ index 459835c..409481b 100644
 +# unofficial Windows build: copied in by the build script, not part of the patch
 +/desktop/windows/manual/vendor/
 +/desktop/windows/manual/FREEHAND-MANUAL.md
++/desktop/windows/manual/FREEHAND-MANUAL.he.md
 diff --git a/desktop/electron-builder.win.js b/desktop/electron-builder.win.js
 new file mode 100644
-index 0000000..18b1e69
+index 0000000..433700d
 --- /dev/null
 +++ b/desktop/electron-builder.win.js
 @@ -0,0 +1,56 @@
@@ -45,7 +46,7 @@ index 0000000..18b1e69
 +  publish: [{ provider: "github", owner: OWNER, repo: REPO, releaseType: "release" }],
 +  extraMetadata: { productName: NAME, freehandUnofficialWindows: true, freehandUpdateRepo: `${OWNER}/${REPO}`,
 +                   freehandUpstream: UPSTREAM, ...(VERSION ? { version: VERSION } : {}) },
-+  files: [...base.files.filter((name) => name !== "build/icon-mac.png"), "windows/about.js", "windows/tray.js", "windows/manual.js",
++  files: [...base.files.filter((name) => name !== "build/icon-mac.png"), "windows/about.js", "windows/tray.js", "windows/language.js", "windows/manual.js",
 +    "windows/manual/**/*"],
 +  extraResources: [{ from: "runtime/freehand", to: "freehand", filter: ["**/*"] }],
 +  extraFiles: [
@@ -75,21 +76,23 @@ index 0000000..18b1e69
 +  },
 +};
 diff --git a/desktop/main.js b/desktop/main.js
-index 61579e0..90b6392 100644
+index 61579e0..5495c1e 100644
 --- a/desktop/main.js
 +++ b/desktop/main.js
-@@ -19,7 +19,10 @@ const SMOKE = process.env.FREEHAND_DESKTOP_SMOKE === "1";   // load the page, re
+@@ -19,7 +19,12 @@ const SMOKE = process.env.FREEHAND_DESKTOP_SMOKE === "1";   // load the page, re
  const recovery = require("./recovery");
  const { createNotices } = require("./notice");
  const INSTALL = "curl -LsSf https://raw.githubusercontent.com/microsoft/FreeHand/main/install.sh | sh";
 +// The unofficial Windows build (desktop/windows/): a native CLI (freehand.exe); it updates from its own releases.
 +const WINDOWS = process.platform === "win32";
++const lang = require("./windows/language");     // the shell's words in the page's language (Hebrew); English otherwise
++const t = (text) => lang.t(text);
  let win = null;
 +let tray = null;                                      // Windows: minimize to tray on close (desktop/windows/tray.js)
  let unseenTurns = 0;
  let serviceBin = null, restarting = null, serviceStale = false;
  let address = null;                                   // the page's address, token included
-@@ -29,19 +32,20 @@ let allowedOrigin = null;                             // updated whenever keepSe
+@@ -29,19 +34,20 @@ let allowedOrigin = null;                             // updated whenever keepSe
  // looked at too. FREEHAND_BIN names the command outright.
  function findFreehand() {
    if (process.env.FREEHAND_BIN) return process.env.FREEHAND_BIN;
@@ -112,7 +115,7 @@ index 61579e0..90b6392 100644
      try {
        fs.accessSync(candidate, fs.constants.X_OK);
        return candidate;
-@@ -91,7 +95,10 @@ const rememberFolder = (folder) => { if (folder === null || isFolder(folder)) re
+@@ -91,7 +97,10 @@ const rememberFolder = (folder) => { if (folder === null || isFolder(folder)) re
  function startServer(bin) {
    return new Promise((resolve, reject) => {
      let out = "", err = "";
@@ -124,25 +127,83 @@ index 61579e0..90b6392 100644
      const timer = setTimeout(() => { run.kill();
        reject(new Error("Local service startup timed out (45 seconds).")); }, 45000);
      run.on("error", (error) => { clearTimeout(timer); reject(error); });
-@@ -198,11 +205,17 @@ function buildMenu() {
-                                { type: "separator" }, { role: "togglefullscreen" }] },
-     { role: "windowMenu" },
-     { label: "Help", submenu: [
+@@ -165,44 +174,52 @@ function buildMenu() {
+   const mac = process.platform === "darwin";
+   const shortcuts = readState().shortcuts || {};
+   const accelerator = (name, fallback) => (shortcuts[name] || fallback).replace("Mod", "CmdOrCtrl");
+-  const settings = { label: "Settings…", accelerator: accelerator("settings", "Mod+,"), click: () => tell("settings") };
++  const settings = { label: t("Settings…"), accelerator: accelerator("settings", "Mod+,"), click: () => tell("settings") };
+   Menu.setApplicationMenu(Menu.buildFromTemplate([
+     ...(mac ? [{ role: "appMenu", submenu: [{ role: "about" }, { type: "separator" }, settings,
+                                              { type: "separator" }, { role: "hide" }, { role: "hideOthers" },
+                                              { role: "unhide" }, { type: "separator" }, { role: "quit" }] }] : []),
+-    { label: "File", submenu: [
+-      { label: "New Session", accelerator: accelerator("new", "Mod+N"), click: () => tell("new") },
+-      { label: "Open Folder…", accelerator: "CmdOrCtrl+O",
++    { label: t("File"), submenu: [
++      { label: t("New Session"), accelerator: accelerator("new", "Mod+N"), click: () => tell("new") },
++      { label: t("Open Folder…"), accelerator: "CmdOrCtrl+O",
+         click: async () => { const folder = await pickFolder(); if (folder) tell("folder", folder); } },
+-      { label: "Go Anywhere…", accelerator: accelerator("switcher", "Mod+K"), click: () => tell("find") },
+-      ...(mac ? [] : [{ type: "separator" }, settings, { type: "separator" }, { role: "quit" }]),
++      { label: t("Go Anywhere…"), accelerator: accelerator("switcher", "Mod+K"), click: () => tell("find") },
++      ...(mac ? [] : [{ type: "separator" }, settings, { type: "separator" }, lang.role("quit", "Quit")]),
+     ] },
+-    { label: "Edit", submenu: [
+-      { role: "undo" }, { role: "redo" }, { type: "separator" }, { role: "cut" }, { role: "copy" },
+-      { role: "paste" }, { role: "selectAll" }, { type: "separator" },
++    { label: t("Edit"), submenu: [
++      lang.role("undo", "Undo"), lang.role("redo", "Redo"), { type: "separator" }, lang.role("cut", "Cut"),
++      lang.role("copy", "Copy"), lang.role("paste", "Paste"), lang.role("selectAll", "Select All"), { type: "separator" },
+       // Electron has no find of its own: the page's looks through the conversation, folded work included
+-      { label: "Find…", accelerator: "CmdOrCtrl+F", click: () => tell("findtext") },
+-      { label: "Find Next", accelerator: "CmdOrCtrl+G", click: () => tell("findnext") },
+-      { label: "Find Previous", accelerator: "CmdOrCtrl+Shift+G", click: () => tell("findprev") },
++      { label: t("Find…"), accelerator: "CmdOrCtrl+F", click: () => tell("findtext") },
++      { label: t("Find Next"), accelerator: "CmdOrCtrl+G", click: () => tell("findnext") },
++      { label: t("Find Previous"), accelerator: "CmdOrCtrl+Shift+G", click: () => tell("findprev") },
+     ] },
+-    { label: "View", submenu: [
++    { label: t("View"), submenu: [
+       ...[["files", "Files", "Alt+1"], ["git", "Git", "Alt+2"], ["terminal", "Terminal", "Alt+3"],
+         ["tasks", "Inbox", "Alt+4"], ["health", "Service Health", "Alt+5"]].map(([key, label, fallback]) => ({
+-          label, accelerator: accelerator(key, fallback), click: () => tell("workbench", key),
++          label: t(label), accelerator: accelerator(key, fallback), click: () => tell("workbench", key),
+         })),
+-      { type: "separator" }, { label: "Toggle Sidebar", accelerator: accelerator("sidebar", "Mod+B"),
++      { type: "separator" }, { label: t("Toggle Sidebar"), accelerator: accelerator("sidebar", "Mod+B"),
+         click: () => tell("sidebar") },
+-                               { type: "separator" }, { role: "reload" }, { role: "toggleDevTools" },
++                               { type: "separator" }, lang.role("reload", "Reload"), lang.role("toggleDevTools", "Toggle Developer Tools"),
+                                { type: "separator" },
+-                               { role: "resetZoom" }, { role: "zoomIn" }, { role: "zoomOut" },
+-                               { type: "separator" }, { role: "togglefullscreen" }] },
+-    { role: "windowMenu" },
+-    { label: "Help", submenu: [
+-      { label: "Service Health & Recovery", click: () => tell("workbench", "health") },
+-      { label: "Check for Updates…", click: async () => {
++                               lang.role("resetZoom", "Actual Size"), lang.role("zoomIn", "Zoom In"), lang.role("zoomOut", "Zoom Out"),
++                               { type: "separator" }, lang.role("togglefullscreen", "Toggle Full Screen")] },
++    // Electron's own Window menu is English; in Hebrew it is spelled out
++    ...(lang.get() === "he" ? [{ label: t("Window"), submenu: [lang.role("minimize", "Minimize"), lang.role("close", "Close")] }]
++      : [{ role: "windowMenu" }]),
++    { label: t("Help"), submenu: [
 +      // the unofficial Windows build's offline manual (desktop/windows/manual.js)
-+      ...(WINDOWS ? [{ label: "Freehand Manual", accelerator: "F1", click: () => openManual() }, { type: "separator" }] : []),
-       { label: "Service Health & Recovery", click: () => tell("workbench", "health") },
-       { label: "Check for Updates…", click: async () => {
++      ...(WINDOWS ? [{ label: t("Freehand Manual"), accelerator: "F1", click: () => openManual() }, { type: "separator" }] : []),
++      { label: t("Service Health & Recovery"), click: () => tell("workbench", "health") },
++      { label: t("Check for Updates…"), click: async () => {
          const result = await checkUpdates();
-         dialog.showMessageBox(win, { type: "info", message: result.message });
+-        dialog.showMessageBox(win, { type: "info", message: result.message });
++        dialog.showMessageBox(win, lang.dialogOptions({ type: "info", message: result.message }));
        } },
 +      // the unofficial Windows build's version, its upstream, and its licenses (desktop/windows/about.js)
-+      ...(WINDOWS ? [{ type: "separator" }, { label: "About Freehand", click: () => require("./windows/about")
-+        .showAbout({ dialog, shell, win, pkg: require("./package.json"), version: app.getVersion(),
++      ...(WINDOWS ? [{ type: "separator" }, { label: t("About Freehand"), click: () => require("./windows/about")
++        .showAbout({ dialog, shell, win, language: lang.get(), pkg: require("./package.json"), version: app.getVersion(),
 +          installDir: path.dirname(app.getPath("exe")), fileExists: fs.existsSync }) }] : []),
      ] },
    ]));
  }
-@@ -226,6 +239,7 @@ function createWindow(url) {
+@@ -226,6 +243,7 @@ function createWindow(url) {
        path.join(__dirname, "..", "src", "freehand", "web"), () => allowedOrigin);
    }
    win.on("close", () => { if (!SMOKE && !win.isFullScreen()) remember({ bounds: win.getNormalBounds() }); });
@@ -150,7 +211,7 @@ index 61579e0..90b6392 100644
    win.on("focus", () => {
      notices.clear();
      unseenTurns = 0;
-@@ -326,12 +340,27 @@ if (SMOKE) app.setPath("userData", fs.mkdtempSync(path.join(os.tmpdir(), "freeha
+@@ -326,12 +344,29 @@ if (SMOKE) app.setPath("userData", fs.mkdtempSync(path.join(os.tmpdir(), "freeha
  if (!app.requestSingleInstanceLock()) {
    app.quit();
  } else {
@@ -163,23 +224,59 @@ index 61579e0..90b6392 100644
    app.on("window-all-closed", () => app.quit());
    app.whenReady().then(async () => {
      if (app.dock && !app.isPackaged) app.dock.setIcon(DOCK_ICON);   // run from source, the Dock would show Electron's
++    lang.set(readState().language);
      buildMenu();
 +    if (WINDOWS && !SMOKE) {
 +      const { Tray, Notification, autoUpdater } = require("electron");
 +      const image = nativeImage.createFromPath(ICON);
 +      tray = require("./windows/tray").createTray({ app, Tray, Menu, Notification,
 +        image: image.getSize().width > 32 ? image.resize({ width: 32, height: 32, quality: "best" }) : image,
-+        readState, remember, getWindow: () => win,
++        readState, remember, getWindow: () => win, t,
 +        checkUpdates: async () => {
 +          const result = await checkUpdates();
-+          dialog.showMessageBox(win && win.isVisible() ? win : undefined, { type: "info", message: result.message });
++          dialog.showMessageBox(win && win.isVisible() ? win : undefined,
++            lang.dialogOptions({ type: "info", message: result.message }));
 +        },
 +        onUpdateQuit: (mark) => autoUpdater.on("before-quit-for-update", mark) });
 +    }
      await launchWithRecovery();
    });
  }
-@@ -473,6 +502,23 @@ async function checkUpdates() {
+@@ -403,18 +438,18 @@ async function launchWithRecovery() {
+         return;
+       } catch (failure) { error = failure.message; }
+     } else error = "The bundled CLI is missing. Reinstall Freehand, or choose an existing CLI for development.";
+-    const answer = await dialog.showMessageBox({ type: "error", title: "Freehand recovery",
++    const answer = await dialog.showMessageBox(lang.dialogOptions({ type: "error", title: "Freehand recovery",
+       message: "The local service could not start",
+-      detail: error + "\n\nConversations and credentials were not removed.",
+-      buttons: ["Retry", "Choose CLI…", "Open data folder", "Installation help", "Quit"], defaultId: 0, cancelId: 4 });
++      detail: lang.t(error) + "\n\nConversations and credentials were not removed.",
++      buttons: ["Retry", "Choose CLI…", "Open data folder", "Installation help", "Quit"], defaultId: 0, cancelId: 4 }));
+     if (answer.response === 4) { app.quit(); return; }
+     if (answer.response === 1) {
+-      const chosen = await dialog.showOpenDialog({ title: "Choose the freehand executable", properties: ["openFile"] });
++      const chosen = await dialog.showOpenDialog({ title: t("Choose the freehand executable"), properties: ["openFile"] });
+       if (!chosen.canceled && chosen.filePaths[0]) remember({ cli: chosen.filePaths[0] });
+     }
+     if (answer.response === 2) await shell.openPath(process.env.FREEHAND_HOME || path.join(os.homedir(), ".freehand"));
+-    if (answer.response === 3) await dialog.showMessageBox({ type: "info", message: "Development installation",
+-      detail: "Released builds include the CLI. For a source checkout, install it with:\n\n" + INSTALL });
++    if (answer.response === 3) await dialog.showMessageBox(lang.dialogOptions({ type: "info", message: "Development installation",
++      detail: "Released builds include the CLI. For a source checkout, install it with:\n\n" + INSTALL }));
+   }
+ }
+ ipcMain.handle("file-thumbnail", async (event, file) => {
+@@ -463,7 +498,7 @@ async function checkUpdates() {
+       channel: metadata.freehandUpdateChannel, macSigned: metadata.freehandMacSigned === true,
+       platform: process.platform, arch: app.runningUnderARM64Translation ? "arm64" : process.arch, packageType,
+       getUpdater: () => require("electron-updater").autoUpdater,
+-      showDialog: (options) => dialog.showMessageBox(win, options), openExternal: (url) => shell.openExternal(url),
++      showDialog: (options) => dialog.showMessageBox(win, lang.dialogOptions(options)), openExternal: (url) => shell.openExternal(url),
+       callService, prepareInstall: () => prepareMacInstall(require("electron").autoUpdater),
+       recoverService: () => restartService(false), saveDrafts: async () => {
+         if (!win || win.isDestroyed()) throw new Error("No window to save");
+@@ -473,6 +508,33 @@ async function checkUpdates() {
    }
    return installedUpdates();
  }
@@ -188,10 +285,20 @@ index 61579e0..90b6392 100644
 +function openManual() {
 +  if (!manual) {
 +    manual = require("./windows/manual").createManual({ BrowserWindow, ipcMain, shell, nativeTheme, icon: ICON,
++      language: () => lang.get(),
 +      pageTheme: async () => { try { return await win.webContents.executeJavaScript("document.documentElement.dataset.theme || ''"); } catch { return ""; } } });
 +  }
 +  return manual.open().then(() => true);
 +}
++// The page's language (Settings -> Appearance -> Language): the application menu, the tray menu and the dialogs follow it
++ipcMain.handle("set-language", (event, value) => {
++  assertTrusted(event);
++  const next = lang.set(value);
++  if (readState().language !== next) remember({ language: next });
++  buildMenu();
++  if (tray) tray.rebuild();
++  return next;
++});
 +ipcMain.handle("open-manual", (event) => { assertTrusted(event); if (!WINDOWS) throw new Error("Not available"); return openManual(); });
 +// Settings -> General: Minimize to tray on close (the Windows build only)
 +ipcMain.handle("tray-on-close", (event) => { assertTrusted(event); return tray ? tray.enabled() : null; });
@@ -204,10 +311,10 @@ index 61579e0..90b6392 100644
    if (!trusted(event)) throw new Error("Untrusted window");
    return checkUpdates();
 diff --git a/desktop/preload.js b/desktop/preload.js
-index 3da6e55..6f57159 100644
+index 3da6e55..ad4cfc4 100644
 --- a/desktop/preload.js
 +++ b/desktop/preload.js
-@@ -10,6 +10,11 @@ contextBridge.exposeInMainWorld("freehandDesktop", {
+@@ -10,6 +10,13 @@ contextBridge.exposeInMainWorld("freehandDesktop", {
    saveAs: (name) => ipcRenderer.invoke("save-as", String(name)),
    restartService: () => ipcRenderer.invoke("restart-service"),
    checkUpdates: () => ipcRenderer.invoke("check-updates"),
@@ -216,6 +323,8 @@ index 3da6e55..6f57159 100644
 +  setTrayOnClose: (on) => ipcRenderer.invoke("set-tray-on-close", Boolean(on)),
 +  // the Windows build: Settings -> Freehand Manual opens the offline manual viewer
 +  openManual: process.platform === "win32" ? () => ipcRenderer.invoke("open-manual") : undefined,
++  // the Windows build: the page's language, so the application menu, tray menu and dialogs follow it
++  setLanguage: process.platform === "win32" ? (value) => ipcRenderer.invoke("set-language", String(value)) : undefined,
    saveUIState: (changes) => ipcRenderer.invoke("save-ui-state", changes),
    ackUIState: (changes) => ipcRenderer.invoke("ack-ui-state", changes),
    lastFolder: () => ipcRenderer.invoke("last-folder"),
@@ -353,15 +462,16 @@ index 0000000..e79e0f0
 +ADADP AI LTD.
 diff --git a/desktop/windows/about.js b/desktop/windows/about.js
 new file mode 100644
-index 0000000..2731d30
+index 0000000..97ff0fb
 --- /dev/null
 +++ b/desktop/windows/about.js
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,65 @@
 +// Help -> About Freehand, in the unofficial Windows build only (desktop/electron-builder.win.js ships this file).
 +// What it shows comes from package.json as electron-builder.win.js wrote it: the version (<upstream>-win.<n>), the
 +// upstream tag and commit it was built from, and the repository its updates come from.
 +"use strict";
 +const path = require("node:path");
++const { dialogOptions } = require("./language");
 +
 +const DISCLAIMER = "Unofficial Windows build, not affiliated with Microsoft. It is not sponsored or endorsed by "
 +  + "Microsoft; FreeHand is Microsoft's project.";
@@ -406,11 +516,11 @@ index 0000000..2731d30
 +  };
 +}
 +
-+async function showAbout({ dialog, shell, win, pkg, version, installDir, fileExists }) {
++async function showAbout({ dialog, shell, win, language = "en", pkg, version, installDir, fileExists }) {
 +  const info = aboutInfo(pkg, version);
 +  const files = noticeFiles(installDir);
-+  const answer = await dialog.showMessageBox(win, { type: "info", title: info.title, message: info.message,
-+    detail: info.detail, buttons: info.buttons, defaultId: 0, cancelId: 0, noLink: true });
++  const answer = await dialog.showMessageBox(win, dialogOptions({ type: "info", title: info.title,
++    message: info.message, detail: info.detail, buttons: info.buttons, defaultId: 0, cancelId: 0, noLink: true }, language));
 +  if (answer.response === 1) await shell.openExternal(info.repoUrl);
 +  else if (answer.response === 2) await shell.openPath(files.license);
 +  else if (answer.response === 3) {
@@ -421,12 +531,140 @@ index 0000000..2731d30
 +}
 +
 +module.exports = { aboutInfo, noticeFiles, showAbout, upstreamOf, DISCLAIMER };
+diff --git a/desktop/windows/language.js b/desktop/windows/language.js
+new file mode 100644
+index 0000000..2d8cfc6
+--- /dev/null
++++ b/desktop/windows/language.js
+@@ -0,0 +1,122 @@
++// The desktop shell's words (application menu, tray menu, update and About dialogs) in the page's language, for the
++// unofficial Windows build. The page reports its language (Settings -> Appearance -> Language) through
++// freehandDesktop.setLanguage; "he" is translated here, every other language stays English like the rest of the shell.
++// Product and technical names (Freehand, FreeHand, GitHub, MCP, Electron ...) stay in English.
++"use strict";
++
++const HE = {
++  // application menu
++  "File": "קובץ", "New Session": "שיחה חדשה", "Open Folder…": "פתיחת תיקייה…", "Go Anywhere…": "מעבר מהיר…",
++  "Settings…": "הגדרות…", "Quit": "יציאה",
++  "Edit": "עריכה", "Undo": "ביטול", "Redo": "ביצוע חוזר", "Cut": "גזירה", "Copy": "העתקה", "Paste": "הדבקה",
++  "Select All": "בחירת הכול", "Find…": "חיפוש…", "Find Next": "חיפוש הבא", "Find Previous": "חיפוש קודם",
++  "View": "תצוגה", "Files": "קבצים", "Git": "Git", "Terminal": "טרמינל", "Inbox": "תיבת משימות",
++  "Service Health": "תקינות השירות", "Toggle Sidebar": "הצגה/הסתרה של הסרגל הצדי", "Reload": "טעינה מחדש",
++  "Toggle Developer Tools": "כלי פיתוח", "Actual Size": "גודל רגיל", "Zoom In": "הגדלה", "Zoom Out": "הקטנה",
++  "Toggle Full Screen": "מסך מלא",
++  "Window": "חלון", "Minimize": "מזעור", "Close": "סגירה",
++  "Help": "עזרה", "Freehand Manual": "המדריך של Freehand", "Service Health & Recovery": "תקינות השירות ושחזור",
++  "Check for Updates…": "בדיקת עדכונים…", "About Freehand": "אודות Freehand",
++  // tray menu and notice
++  "Show Freehand": "הצגת Freehand", "Freehand is still running": "Freehand עדיין פועל",
++  "Freehand is still running in the tray. Click its icon to open it, or choose Quit from its menu to exit.":
++    "Freehand עדיין פועל במגש המערכת. לחצו על הסמל שלו כדי לפתוח אותו, או בחרו ביציאה מהתפריט שלו כדי לצאת.",
++  // update dialogs and results (desktop/updates.js)
++  "Download the installer for this computer, then install it manually.": "הורידו את המתקין למחשב הזה והתקינו אותו ידנית.",
++  "No matching installer was found. Open the release page to review supported platforms.":
++    "לא נמצא מתקין מתאים. פתחו את דף הגרסה כדי לראות אילו פלטפורמות נתמכות.",
++  "Open installer download": "פתיחת הורדת המתקין", "Open release page": "פתיחת דף הגרסה", "Later": "מאוחר יותר",
++  "Update postponed.": "העדכון נדחה.",
++  "Opened the official download. Finish tasks and close Freehand before replacing the app.":
++    "ההורדה הרשמית נפתחה. סיימו את המשימות וסגרו את Freehand לפני החלפת היישום.",
++  "Installation waits until tasks and integrated terminals are finished.":
++    "ההתקנה ממתינה לסיום המשימות והמסופים המשולבים.",
++  "Restart and install": "הפעלה מחדש והתקנה",
++  "Update downloaded. Check for updates again when ready to install.":
++    "העדכון הורד. בדקו שוב אם יש עדכונים כשתהיו מוכנים להתקין.",
++  "Finish running tasks and close integrated terminals before installing.":
++    "סיימו את המשימות הרצות וסגרו את המסופים המשולבים לפני ההתקנה.",
++  "Restarting to install the update.": "מפעיל מחדש כדי להתקין את העדכון.",
++  "Update verification or installation failed. No automatic update was installed.":
++    "אימות העדכון או ההתקנה נכשלו. לא הותקן עדכון אוטומטי.",
++  "Installation could not start. Your update is kept; check Service Health and try again.":
++    "לא ניתן היה להתחיל את ההתקנה. העדכון נשמר; בדקו את תקינות השירות ונסו שוב.",
++  "This package cannot install updates in place.": "החבילה הזאת אינה יכולה להתקין עדכונים במקום.",
++  "This update cannot be installed automatically on this system.": "לא ניתן להתקין את העדכון הזה אוטומטית במערכת הזאת.",
++  "Download the update? You will be asked again before restarting to install.":
++    "להוריד את העדכון? תישאלו שוב לפני ההפעלה מחדש להתקנה.",
++  "Download": "הורדה",
++  "Automatic update failed. Check your connection or use the official installer.":
++    "העדכון האוטומטי נכשל. בדקו את החיבור או השתמשו במתקין הרשמי.",
++  "Update check failed. Check your connection and try again; no update was installed.":
++    "בדיקת העדכונים נכשלה. בדקו את החיבור ונסו שוב; לא הותקן עדכון.",
++  "Updates are available in installed releases, not development builds.":
++    "עדכונים זמינים בגרסאות מותקנות, לא בגרסאות פיתוח.",
++  // recovery dialogs (main.js)
++  "Freehand recovery": "שחזור Freehand", "The local service could not start": "השירות המקומי לא הצליח לעלות",
++  "Conversations and credentials were not removed.": "השיחות ופרטי ההתחברות לא נמחקו.",
++  "Retry": "ניסיון חוזר", "Choose CLI…": "בחירת CLI…", "Open data folder": "פתיחת תיקיית הנתונים",
++  "Installation help": "עזרה בהתקנה", "Choose the freehand executable": "בחירת קובץ ההפעלה של freehand",
++  "Development installation": "התקנת פיתוח",
++  "Released builds include the CLI. For a source checkout, install it with:": "גרסאות מוכנות כוללות את ה-CLI. עבור עותק מקור, התקינו אותו עם:",
++  "Local service startup timed out (45 seconds).": "העלאת השירות המקומי חרגה מהזמן (45 שניות).",
++  "The CLI returned an invalid local service address.": "ה-CLI החזיר כתובת שירות מקומי לא תקינה.",
++  "The local service refused this operation.": "השירות המקומי סירב לפעולה הזאת.",
++  "The bundled CLI is missing. Reinstall Freehand, or choose an existing CLI for development.":
++    "ה-CLI המצורף חסר. התקינו מחדש את Freehand, או בחרו CLI קיים לפיתוח.",
++  // About dialog
++  "OK": "אישור", "Open repository": "פתיחת המאגר", "License and notices": "רישיון והודעות",
++  "Third-party notices": "הודעות צד שלישי",
++  "Unofficial Windows build, not affiliated with Microsoft. It is not sponsored or endorsed by Microsoft; FreeHand is Microsoft's project.":
++    "גרסת Windows לא רשמית, שאינה קשורה ל-Microsoft. היא אינה ממומנת או מאושרת על ידי Microsoft; FreeHand הוא הפרויקט של Microsoft.",
++  "Bundled components (Electron, Chromium, Python and its packages) keep their own licenses.":
++    "הרכיבים המצורפים (Electron, Chromium, Python והחבילות שלו) נשארים תחת הרישיונות שלהם.",
++  "FreeHand: Copyright (c) Microsoft Corporation, MIT License.": "FreeHand: זכויות יוצרים (c) Microsoft Corporation, רישיון MIT.",
++  "Windows port: Copyright (c) 2026 ADADP AI LTD, MIT License.": "הפורט ל-Windows: זכויות יוצרים (c) 2026 ADADP AI LTD, רישיון MIT.",
++  // manual window
++  "Contents": "תוכן העניינים", "Loading the manual…": "טוען את המדריך…",
++  "This diagram could not be drawn.": "לא ניתן היה לצייר את התרשים הזה.",
++};
++
++// messages that carry a version or a name: [pattern, Hebrew with $1, $2]
++const PATTERNS = [
++  [/^Freehand (\S+) is available$/, "Freehand $1 זמין"],
++  [/^Freehand (\S+) is ready$/, "Freehand $1 מוכן"],
++  [/^You're up to date on the (\S+) channel\.$/, "אתם מעודכנים בערוץ $1."],
++  [/^Built from microsoft\/FreeHand (\S+) \(commit (\w+)\) with the Windows port patch\.$/,
++    "נבנה מ-microsoft/FreeHand $1 (קומיט $2) עם תיקון הפורט ל-Windows."],
++  [/^Built from microsoft\/FreeHand (\S+) with the Windows port patch\.$/, "נבנה מ-microsoft/FreeHand $1 עם תיקון הפורט ל-Windows."],
++  [/^Repository and updates: (.+)$/, "המאגר והעדכונים: $1"],
++];
++
++let current = "en";
++const set = (language) => { current = language === "he" ? "he" : "en"; return current; };
++const get = () => current;
++
++function t(text, language = current) {
++  if (language !== "he" || typeof text !== "string") return text;
++  if (Object.prototype.hasOwnProperty.call(HE, text)) return HE[text];
++  for (const [pattern, to] of PATTERNS) {
++    if (!to) continue;
++    const m = text.match(pattern);
++    if (m) return to.replace(/\$(\d)/g, (_, n) => m[Number(n)]);
++  }
++  // text with several lines or sentences: each known piece alone ("reason\nadvice", "error\n\nnote")
++  if (text.includes("\n")) return text.split("\n").map((line) => (line ? t(line, language) : line)).join("\n");
++  return text;
++}
++
++// The options of a dialog, in the current language: its title, message, detail and button labels.
++function dialogOptions(options, language = current) {
++  if (language !== "he" || !options) return options;
++  const out = { ...options };
++  for (const key of ["title", "message", "detail"]) if (out[key]) out[key] = t(out[key], language);
++  if (Array.isArray(out.buttons)) out.buttons = out.buttons.map((label) => t(label, language));
++  return out;
++}
++
++// A menu item for an Electron role: Electron's own label in English, an explicit one in Hebrew.
++const role = (name, english, language = current) => (language === "he" ? { role: name, label: t(english, language) }
++  : { role: name });
++
++module.exports = { t, set, get, dialogOptions, role, HE };
 diff --git a/desktop/windows/manual.js b/desktop/windows/manual.js
 new file mode 100644
-index 0000000..3d93424
+index 0000000..375a9d0
 --- /dev/null
 +++ b/desktop/windows/manual.js
-@@ -0,0 +1,76 @@
+@@ -0,0 +1,83 @@
 +// Help -> Freehand Manual (F1) and Settings -> Freehand Manual, in the unofficial Windows build only
 +// (desktop/electron-builder.win.js ships this file and windows/manual/). The manual is a Markdown file shown in a window
 +// of its own by a viewer that works offline: marked, DOMPurify and Mermaid are bundled, and nothing is fetched.
@@ -436,6 +674,7 @@ index 0000000..3d93424
 +
 +const MANUAL_DIR = path.join(__dirname, "manual");
 +const MANUAL_FILE = path.join(MANUAL_DIR, "FREEHAND-MANUAL.md");
++const MANUAL_FILE_HE = path.join(MANUAL_DIR, "FREEHAND-MANUAL.he.md");   // used when the page is in Hebrew
 +
 +// Only web pages and mail links leave the viewer, and they open in the default browser, never in the viewer.
 +function externalUrl(value) {
@@ -447,20 +686,26 @@ index 0000000..3d93424
 +
 +// What the viewer is told: the Markdown, and the theme to use. The app's own page says "light" or "dark" when the person
 +// picked one; otherwise ("system") the operating system decides.
-+function manualPayload(readFile, theme, systemDark) {
-+  let markdown;
-+  try { markdown = readFile(MANUAL_FILE, "utf8"); } catch (error) { markdown = null; }
++function manualPayload(readFile, theme, systemDark, language = "en") {
++  let markdown = null, shown = "en";
++  if (language === "he") {                           // the Hebrew manual, or the English one when it is missing
++    try { markdown = readFile(MANUAL_FILE_HE, "utf8"); shown = "he"; } catch (error) { markdown = null; }
++  }
++  if (markdown === null) {
++    try { markdown = readFile(MANUAL_FILE, "utf8"); } catch (error) { markdown = null; }
++  }
 +  const mode = theme === "light" || theme === "dark" ? theme : (systemDark ? "dark" : "light");
-+  return { markdown, theme: mode, followSystem: !(theme === "light" || theme === "dark") };
++  return { markdown, theme: mode, followSystem: !(theme === "light" || theme === "dark"), lang: language === "he" ? "he" : "en",
++    rtl: shown === "he" };
 +}
 +
 +// Creates the handlers once; open() shows the manual, or brings the open one to the front.
-+function createManual({ BrowserWindow, ipcMain, shell, nativeTheme, getParent, pageTheme, icon }) {
++function createManual({ BrowserWindow, ipcMain, shell, nativeTheme, getParent, pageTheme, icon, language = () => "en" }) {
 +  let window = null;
 +  ipcMain.handle("manual-load", async (event) => {
 +    if (!window || event.sender !== window.webContents) throw new Error("Untrusted window");
 +    const theme = await pageTheme();
-+    return manualPayload(fs.readFileSync, theme, Boolean(nativeTheme?.shouldUseDarkColors));
++    return manualPayload(fs.readFileSync, theme, Boolean(nativeTheme?.shouldUseDarkColors), language());
 +  });
 +  ipcMain.handle("manual-open-external", (event, value) => {
 +    if (!window || event.sender !== window.webContents) throw new Error("Untrusted window");
@@ -479,7 +724,7 @@ index 0000000..3d93424
 +      }
 +      const dark = nativeTheme?.shouldUseDarkColors;
 +      window = new BrowserWindow({
-+        width: 1040, height: 780, minWidth: 520, minHeight: 420, title: "Freehand Manual", icon,
++        width: 1040, height: 780, minWidth: 520, minHeight: 420, title: language() === "he" ? "המדריך של Freehand" : "Freehand Manual", icon,
 +        autoHideMenuBar: true, backgroundColor: dark ? "#0f0f11" : "#ffffff",
 +        webPreferences: { preload: path.join(MANUAL_DIR, "preload.js"), contextIsolation: true, sandbox: true,
 +          nodeIntegration: false, spellcheck: false },
@@ -502,7 +747,7 @@ index 0000000..3d93424
 +  };
 +}
 +
-+module.exports = { createManual, externalUrl, manualPayload, MANUAL_FILE, MANUAL_DIR };
++module.exports = { createManual, externalUrl, manualPayload, MANUAL_FILE, MANUAL_FILE_HE, MANUAL_DIR };
 diff --git a/desktop/windows/manual/preload.js b/desktop/windows/manual/preload.js
 new file mode 100644
 index 0000000..f80b697
@@ -552,10 +797,10 @@ index 0000000..c36fa1e
 +});
 diff --git a/desktop/windows/manual/viewer.css b/desktop/windows/manual/viewer.css
 new file mode 100644
-index 0000000..2f005f5
+index 0000000..3d2c9be
 --- /dev/null
 +++ b/desktop/windows/manual/viewer.css
-@@ -0,0 +1,33 @@
+@@ -0,0 +1,43 @@
 +:root { color-scheme: light; --bg: #ffffff; --fg: #1d1d22; --muted: #5d5d68; --line: #dcdce3; --soft: #f4f4f8;
 +  --link: #0b5cd5; --code-bg: #f1f1f6; --toc-bg: #fafafc; }
 +:root[data-theme="dark"] { color-scheme: dark; --bg: #0f0f11; --fg: #e8e8ee; --muted: #a0a0ad; --line: #2c2c34;
@@ -589,6 +834,16 @@ index 0000000..2f005f5
 +.mermaid svg { max-width: 100%; height: auto; }
 +.status, .diagram-error { color: var(--muted); }
 +@media (max-width: 760px) { #toc { display: none; } main { padding: 20px; } }
++
++/* the Hebrew manual: right to left in this window only; code, commands and diagrams stay left to right */
++html[data-dir="rtl"] #toc { border-right: 0; border-left: 1px solid var(--line); }
++html[data-dir="rtl"] #toc a.sub { padding-left: 8px; padding-right: 20px; }
++html[data-dir="rtl"] body { flex-direction: row-reverse; }
++html[data-dir="rtl"] th, html[data-dir="rtl"] td { text-align: right; }
++html[data-dir="rtl"] blockquote { border-left: 0; border-right: 3px solid var(--line); }
++html[data-dir="rtl"] ul, html[data-dir="rtl"] ol { padding-left: 0; padding-right: 2em; }
++html[data-dir="rtl"] pre, html[data-dir="rtl"] code, html[data-dir="rtl"] .mermaid { direction: ltr; text-align: left; unicode-bidi: isolate; }
++html[data-dir="rtl"] .mermaid { text-align: center; }
 diff --git a/desktop/windows/manual/viewer.html b/desktop/windows/manual/viewer.html
 new file mode 100644
 index 0000000..721a449
@@ -616,10 +871,10 @@ index 0000000..721a449
 +</html>
 diff --git a/desktop/windows/manual/viewer.js b/desktop/windows/manual/viewer.js
 new file mode 100644
-index 0000000..31d8e5b
+index 0000000..3cce18b
 --- /dev/null
 +++ b/desktop/windows/manual/viewer.js
-@@ -0,0 +1,107 @@
+@@ -0,0 +1,117 @@
 +// The manual viewer: Markdown -> HTML -> sanitized HTML, then Mermaid diagrams, all from files bundled with the app.
 +// The pipeline (marked, then DOMPurify, then Mermaid with securityLevel "strict", with each mermaid code block swapped for a
 +// diagram node) follows the Markdown viewer in saharben/adadp-kanban-roadmap (public/app.js).
@@ -630,6 +885,11 @@ index 0000000..31d8e5b
 +  const tocList = document.getElementById("toc-list");
 +  const lib = window.manualLib;
 +  let payload = null;
++  // the viewer's own few words, in the manual's language
++  const WORDS = { he: { contents: "תוכן העניינים", loading: "טוען את המדריך…", diagram: "לא ניתן היה לצייר את התרשים הזה.",
++    missing: "קובץ המדריך חסר בהתקנה הזאת. התקינו מחדש את Freehand, או קראו את docs/FREEHAND-MANUAL.he.md במאגר.",
++    failed: "לא ניתן היה לפתוח את המדריך: ", title: "המדריך של Freehand" } };
++  const word = (key, english) => (payload && payload.rtl && WORDS.he[key]) || english;
 +  let sources = [];                                  // the Mermaid text of each diagram, to draw it again after a theme change
 +  let drawing = 0;
 +
@@ -652,7 +912,7 @@ index 0000000..31d8e5b
 +      if (run !== drawing) return;
 +      for (const node of nodes) if (!node.querySelector("svg")) {
 +        node.className = "diagram-error";
-+        node.textContent = "This diagram could not be drawn.";
++        node.textContent = word("diagram", "This diagram could not be drawn.");
 +      }
 +    }
 +  }
@@ -675,6 +935,11 @@ index 0000000..31d8e5b
 +        + 'docs/FREEHAND-MANUAL.md in the repository.</p>';
 +      return;
 +    }
++    // the Hebrew manual reads right to left in this window only; code and diagrams stay left to right (viewer.css)
++    document.documentElement.lang = payload.rtl ? "he" : "en";
++    for (const node of [doc, document.getElementById("toc")]) node.dir = payload.rtl ? "rtl" : "ltr";
++    document.documentElement.dataset.dir = payload.rtl ? "rtl" : "ltr";
++    document.querySelector(".toc-title").textContent = word("contents", "Contents");
 +    marked.setOptions({ async: false, breaks: false, gfm: true });
 +    doc.innerHTML = sanitize(marked.parse(raw.replace(/^[\u200B\u200C\u200D\u200E\u200F\uFEFF]/, "")));
 +    const next = lib.slugger();
@@ -694,7 +959,7 @@ index 0000000..31d8e5b
 +    }
 +    buildToc();
 +    await drawDiagrams();
-+    document.title = doc.querySelector("h1")?.textContent || "Freehand Manual";
++    document.title = doc.querySelector("h1")?.textContent || word("title", "Freehand Manual");
 +  }
 +
 +  function applyTheme() {
@@ -723,16 +988,16 @@ index 0000000..31d8e5b
 +    doc.innerHTML = "";
 +    const message = document.createElement("p");
 +    message.className = "status";
-+    message.textContent = "The manual could not be opened: " + error.message;
++    message.textContent = word("failed", "The manual could not be opened: ") + error.message;
 +    doc.append(message);
 +  });
 +})();
 diff --git a/desktop/windows/tray.js b/desktop/windows/tray.js
 new file mode 100644
-index 0000000..93ec327
+index 0000000..ef72dc1
 --- /dev/null
 +++ b/desktop/windows/tray.js
-@@ -0,0 +1,89 @@
+@@ -0,0 +1,91 @@
 +// Minimize to tray on close, in the unofficial Windows build only (desktop/electron-builder.win.js ships this file).
 +// With the setting on (the default), closing the window hides it behind a notification-area icon instead of
 +// quitting; the icon's menu shows it again, checks for updates, or quits. Every real quit still quits: Quit in the
@@ -750,7 +1015,7 @@ index 0000000..93ec327
 +}
 +
 +function createTray({ app, Tray, Menu, Notification, image, readState, remember, checkUpdates, getWindow,
-+  onUpdateQuit = null }) {
++  onUpdateQuit = null, t = (text) => text }) {
 +  let tray = null;
 +
 +  const show = () => {
@@ -762,10 +1027,10 @@ index 0000000..93ec327
 +    return true;
 +  };
 +  const menu = () => Menu.buildFromTemplate([
-+    { label: "Show Freehand", click: () => show() },
-+    { label: "Check for Updates…", click: () => checkUpdates() },
++    { label: t("Show Freehand"), click: () => show() },
++    { label: t("Check for Updates…"), click: () => checkUpdates() },
 +    { type: "separator" },
-+    { label: "Quit", click: () => { app.isQuitting = true; app.quit(); } },
++    { label: t("Quit"), click: () => { app.isQuitting = true; app.quit(); } },
 +  ]);
 +  const ensure = () => {
 +    if (tray && !tray.isDestroyed()) return tray;
@@ -795,7 +1060,7 @@ index 0000000..93ec327
 +    if (readState().trayNoticeShown) return false;
 +    remember({ trayNoticeShown: true });
 +    if (Notification && (!Notification.isSupported || Notification.isSupported())) {
-+      const notice = new Notification({ title: NOTICE.title, body: NOTICE.body, icon: image, silent: true });
++      const notice = new Notification({ title: t(NOTICE.title), body: t(NOTICE.body), icon: image, silent: true });
 +      notice.on("click", () => show());
 +      notice.show();
 +    }
@@ -818,7 +1083,9 @@ index 0000000..93ec327
 +  if (onUpdateQuit) onUpdateQuit(() => { app.isQuitting = true; });
 +  app.on("will-quit", () => drop());
 +
-+  return { attach, show, enabled, set, get tray() { return tray; } };
++  // the language changed: the menu is built again with its words
++  const rebuild = () => { if (tray && !tray.isDestroyed()) tray.setContextMenu(menu()); };
++  return { attach, show, rebuild, enabled, set, get tray() { return tray; } };
 +}
 +
 +module.exports = { createTray, trayOnClose, TOOLTIP, NOTICE };
@@ -836,6 +1103,84 @@ index a32b933..201d0aa 100644
  
  [project.urls]
  Homepage = "https://github.com/microsoft/FreeHand"
+diff --git a/src/freehand/acp.py b/src/freehand/acp.py
+index e6412e4..04f2c1b 100644
+--- a/src/freehand/acp.py
++++ b/src/freehand/acp.py
+@@ -18,6 +18,7 @@ from pathlib import Path
+ from typing import Any, Callable
+ 
+ from freehand import __version__, acp_mcp, control, mcp, session
++from freehand.runtime import oscompat
+ from freehand.runtime.agent import image_part
+ 
+ MAX_BYTES = 16 * 1024 * 1024
+@@ -395,7 +396,8 @@ class Stdio:
+ 
+     def write(self) -> None:
+         fd = sys.stdout.fileno()
+-        os.set_blocking(fd, False)
++        if not oscompat.WINDOWS:               # Windows pipes cannot be polled with select(): its writes block
++            os.set_blocking(fd, False)
+         try:
+             while not self.stopped.is_set():
+                 try:
+@@ -409,7 +411,9 @@ class Stdio:
+                     if time.monotonic() > deadline:
+                         self.stopped.set()
+                         break
+-                    if select.select([], [fd], [], .1)[1]:
++                    if oscompat.WINDOWS:
++                        data = data[os.write(fd, data):]
++                    elif select.select([], [fd], [], .1)[1]:
+                         try:
+                             data = data[os.write(fd, data):]
+                         except BlockingIOError:
+@@ -420,6 +424,23 @@ class Stdio:
+             self.stopped.set()                 # however the writer ends, no sender is left waiting for room
+ 
+ 
++def stdin_chunks(fd: int) -> "queue.Queue[bytes]":
++    """Windows: select() only works on sockets, so a daemon thread blocks in os.read() and the loop polls this queue.
++    An empty chunk is the end of input."""
++    chunks: queue.Queue[bytes] = queue.Queue()
++
++    def read() -> None:
++        try:
++            while data := os.read(fd, 65536):
++                chunks.put(data)
++        except (OSError, ValueError):
++            pass
++        chunks.put(b"")
++
++    threading.Thread(target=read, name="freehand-acp-stdin", daemon=True).start()
++    return chunks
++
++
+ def run(overrides: dict[str, Any] | None = None) -> int:
+     wire = Stdio()
+     server = Server(wire.send, overrides)
+@@ -432,10 +453,17 @@ def run(overrides: dict[str, Any] | None = None) -> int:
+     signal.signal(signal.SIGTERM, stop)
+     try:
+         fd = sys.stdin.fileno()
++        chunks = stdin_chunks(fd) if oscompat.WINDOWS else None
+         while not wire.stopped.is_set():
+-            if not select.select([fd], [], [], .1)[0]:
+-                continue
+-            chunk = os.read(fd, 65536)
++            if chunks is not None:
++                try:
++                    chunk = chunks.get(timeout=.1)
++                except queue.Empty:
++                    continue
++            else:
++                if not select.select([fd], [], [], .1)[0]:
++                    continue
++                chunk = os.read(fd, 65536)
+             if not chunk:
+                 break
+             buffer += chunk
 diff --git a/src/freehand/acp_mcp.py b/src/freehand/acp_mcp.py
 index 47d9341..4751d6c 100644
 --- a/src/freehand/acp_mcp.py
@@ -895,7 +1240,7 @@ index 47d9341..4751d6c 100644
              self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
              self.sock.bind(str(self.path))
 diff --git a/src/freehand/cli.py b/src/freehand/cli.py
-index bcd3f07..7990117 100644
+index bcd3f07..8f56770 100644
 --- a/src/freehand/cli.py
 +++ b/src/freehand/cli.py
 @@ -15,7 +15,7 @@ from typing import Any
@@ -907,17 +1252,7 @@ index bcd3f07..7990117 100644
  
  PROMPT = Path(__file__).resolve().parent / "prompt.md"
  DIST = "freehand-ai"                 # the distribution name; the command and the package are called freehand
-@@ -923,6 +923,9 @@ def cmd_mcp(args: argparse.Namespace) -> int:
- 
- 
- def cmd_acp(args: argparse.Namespace) -> int:
-+    if oscompat.WINDOWS:     # acp.py waits on the stdin pipe with select(), which Windows only has for sockets
-+        print("freehand acp is not available in the unofficial Windows build yet.", file=sys.stderr)
-+        return 2
-     from freehand import acp
-     overrides = {k: v for k, v in (("model", args.session_model), ("reasoning_effort", args.session_effort),
-                                   ("provider", args.provider), ("api_base", args.api_base),
-@@ -933,6 +936,8 @@ def cmd_acp(args: argparse.Namespace) -> int:
+@@ -933,6 +933,8 @@ def cmd_acp(args: argparse.Namespace) -> int:
  def cmd_web(args: argparse.Namespace) -> int:
      """The interface in a browser window (or, with --json, for the desktop app that starts this)."""
      from freehand import daemon, server
@@ -926,7 +1261,7 @@ index bcd3f07..7990117 100644
      if args.daemon:
          return daemon.serve(Path.cwd())
      if args.background:
-@@ -1026,12 +1031,16 @@ def cmd_doctor(args: argparse.Namespace) -> int:
+@@ -1026,12 +1028,16 @@ def cmd_doctor(args: argparse.Namespace) -> int:
      # 1. Git (needed for /undo snapshots and @file indexing)
      git_bin = shutil.which("git")
      if git_bin:
@@ -945,7 +1280,7 @@ index bcd3f07..7990117 100644
      row(bool(shell_bin), "shell", shell_bin or "neither bash nor sh found on PATH")
      # 3. Credentials & private file permissions
      cfg = session.new_config(Path.cwd(), interactive=True)
-@@ -1140,7 +1149,7 @@ def cmd_gc(args: argparse.Namespace) -> int:
+@@ -1140,7 +1146,7 @@ def cmd_gc(args: argparse.Namespace) -> int:
                      continue
              if not dry and shutil.which("git") and (repo / "HEAD").exists():
                  subprocess.run(["git", f"--git-dir={repo}", "gc", "--auto", "--quiet"],
@@ -954,7 +1289,7 @@ index bcd3f07..7990117 100644
      # 5. Rotated web.log.*
      for old_log in sorted(home.glob("web.log.*")):
          remove(old_log, old_log.name)
-@@ -1192,16 +1201,18 @@ def cmd_update(args: argparse.Namespace) -> int:
+@@ -1192,16 +1198,18 @@ def cmd_update(args: argparse.Namespace) -> int:
  
  def main(argv: list[str] | None = None) -> int:
      raw = sys.argv[1:] if argv is None else list(argv)
@@ -3805,10 +4140,10 @@ index 925061b..90ce6e7 100644
        button.type = "button";
 diff --git a/src/freehand/web/i18n-he.js b/src/freehand/web/i18n-he.js
 new file mode 100644
-index 0000000..8ea83e7
+index 0000000..00c7ebf
 --- /dev/null
 +++ b/src/freehand/web/i18n-he.js
-@@ -0,0 +1,1107 @@
+@@ -0,0 +1,1246 @@
 +// Hebrew (עברית) for the web interface, added by the unofficial Windows build. UI chrome only, like the Chinese table in
 +// i18n.js: messages, code, paths, terminal output and model/provider diagnostics are never translated. Keys are the English
 +// text exactly as the page writes it; i18n.js looks them up when the language is "he". Product and technical names (Freehand,
@@ -3816,6 +4151,145 @@ index 0000000..8ea83e7
 +// "patterns" is keyed by the source of the matching regular expression in i18n.js; $1, $2 are its captures.
 +window.freehandHebrew = {
 +  table: {
++    // desktop shell and English-only strings the Chinese table does not have (unofficial Windows build, 0.1.4-win.2)
++    "The request failed.": "הבקשה נכשלה.",
++    "Freehand's server cannot be reached. Is `freehand web` still running? What you typed is kept.": "לא ניתן להגיע לשרת של Freehand. האם `freehand web` עדיין פועל? מה שהקלדתם נשמר.",
++    "Something went wrong.": "משהו השתבש.",
++    "New content · Back to latest ↓": "תוכן חדש · חזרה לאחרון ↓",
++    "Bash command": "פקודת Bash",
++    "Command output": "פלט הפקודה",
++    "Work details": "פרטי העבודה",
++    "The conversation no longer fits the model's context window.": "השיחה כבר לא נכנסת בחלון ההקשר של המודל.",
++    "Usage limit reached.": "הגעתם למגבלת השימוש.",
++    "Stopped at the limit of model calls for one turn.": "נעצר במגבלת קריאות המודל לתור אחד.",
++    "Stopped at this session's cost limit.": "נעצר במגבלת העלות של השיחה הזאת.",
++    "Go back to before this message": "חזרה למצב שלפני ההודעה הזאת",
++    "Branch in new chat": "הסתעפות בשיחה חדשה",
++    "Shared with the model:": "משותף עם המודל:",
++    "The model sees this with your next message": "המודל יראה זאת עם ההודעה הבאה שלכם",
++    "Not shared with the model": "לא משותף עם המודל",
++    "The model is editing its context": "המודל עורך את ההקשר שלו",
++    "Compacting context…": "מכווץ את ההקשר…",
++    "You edited the context": "ערכתם את ההקשר",
++    "The model edited its context": "המודל ערך את ההקשר שלו",
++    "The model is done.": "המודל סיים.",
++    "Stopped mid-reply: the model has what it wrote so far.": "נעצר באמצע תשובה: המודל מחזיק את מה שכתב עד כה.",
++    "Stopped mid-reply: the model does not keep this part, and it is gone on a reload.": "נעצר באמצע תשובה: המודל לא שומר את החלק הזה, והוא ייעלם בטעינה מחדש.",
++    "The turn failed.": "התור נכשל.",
++    "Rewind the conversation to before your last message and send it again": "החזרת השיחה למצב שלפני ההודעה האחרונה ושליחתה מחדש",
++    "Not sent:": "לא נשלח:",
++    "File actions": "פעולות על קבצים",
++    "More rows available in the downloaded file.": "יש עוד שורות בקובץ שהורד.",
++    "Start without a project": "התחלה ללא פרויקט",
++    "No matches": "אין התאמות",
++    "Searching conversations…": "מחפש בשיחות…",
++    "The service this conversation uses": "השירות שהשיחה הזאת משתמשת בו",
++    "Set when the model is done, for your next message": "נקבע כשהמודל מסיים, עבור ההודעה הבאה שלכם",
++    "For the session your message starts": "עבור השיחה שההודעה שלכם פותחת",
++    "Project menu": "תפריט הפרויקט",
++    "No session matches.": "אין שיחה תואמת.",
++    "Open one, then Unarchive it from its menu to list it again.": "פתחו אחת, ואז בטלו את הארכוב שלה מהתפריט שלה כדי שתופיע שוב ברשימה.",
++    "Freehand's home, not erased. The files it changed stay as they are.": "תיקיית הבית של Freehand, לא נמחקת. הקבצים ששינה נשארים כפי שהם.",
++    "Either way, commands run with your permissions: Freehand has no sandbox.": "בכל מקרה, פקודות רצות עם ההרשאות שלכם: ל-Freehand אין sandbox.",
++    "Use a container for code you do not trust.": "השתמשו בקונטיינר עבור קוד שאינכם סומכים עליו.",
++    "Reading contents…": "קורא תוכן…",
++    "Eight images at most": "שמונה תמונות לכל היותר",
++    "Could not read this image": "לא ניתן לקרוא את התמונה הזאת",
++    "Not a text file": "זה לא קובץ טקסט",
++    "Could not read this file": "לא ניתן לקרוא את הקובץ הזה",
++    "This image could not be read back": "לא ניתן היה לקרוא את התמונה הזאת בחזרה",
++    "Back into the input, before the model reads it": "בחזרה לתיבת הקלט, לפני שהמודל קורא אותה",
++    "This running service cannot queue a separate turn. Your message has not been sent.": "השירות הפועל כעת אינו יכול להעמיד בתור תור נפרד. ההודעה שלכם לא נשלחה.",
++    "Remove from favorites": "הסרה מהמועדפים",
++    "Add to favorites": "הוספה למועדפים",
++    "Set by the model": "נקבע על ידי המודל",
++    "Revert": "שחזור",
++    "No file has changed": "אף קובץ לא השתנה",
++    "What that turn changed": "מה התור הזה שינה",
++    "The model is told with your next message.": "המודל יקבל על כך הודעה עם ההודעה הבאה שלכם.",
++    "Undo these changes?": "לבטל את השינויים האלה?",
++    "Yes, restore these files": "כן, שחזור הקבצים האלה",
++    "This waits until the model is done.": "זה ממתין עד שהמודל מסיים.",
++    "There is no such message to go back to.": "אין הודעה כזאת לחזור אליה.",
++    "This running service cannot preview this message.": "השירות הפועל כעת אינו יכול להציג תצוגה מקדימה של ההודעה הזאת.",
++    "Revert anyway": "שחזור בכל זאת",
++    "Overwrites your changes": "דורס את השינויים שלכם",
++    "Keeps your changes": "שומר את השינויים שלכם",
++    "Put them back": "החזרתם למקומם",
++    "The model's context": "ההקשר של המודל",
++    "Restart local service?": "להפעיל מחדש את השירות המקומי?",
++    "Restart": "הפעלה מחדש",
++    "Stop and restart freehand web, then reopen its address.": "עצירה והפעלה מחדש של freehand web, ואז פתיחה מחדש של הכתובת שלו.",
++    "Unwrap lines": "ביטול גלישת שורות",
++    "Wrap lines": "גלישת שורות",
++    "That session is not here: deleted, or from another machine.": "השיחה הזאת לא כאן: נמחקה, או שהיא ממחשב אחר.",
++    "Edit scripts…": "עריכת סקריפטים…",
++    "Add script…": "הוספת סקריפט…",
++    "Commit": "קומיט",
++    "Commit, push & PR": "קומיט, דחיפה ו-PR",
++    "Push & create PR": "דחיפה ויצירת PR",
++    "View PR": "הצגת PR",
++    "Create PR": "יצירת PR",
++    "Sync": "סנכרון",
++    "Merge into the main folder…": "מיזוג לתיקייה הראשית…",
++    "Desktop recovery backup could not be saved. Check disk space.": "לא ניתן היה לשמור את גיבוי השחזור של שולחן העבודה. בדקו מקום פנוי בדיסק.",
++    "Draft storage unavailable": "אחסון הטיוטות אינו זמין",
++    "Changes have not synced to the local service:": "השינויים לא סונכרנו עם השירות המקומי:",
++    "Attached image": "תמונה מצורפת",
++    "Web preview": "תצוגה מקדימה של אתר",
++    "Connection check timed out. Try again later.": "בדיקת החיבור חרגה מהזמן. נסו שוב מאוחר יותר.",
++    "Save a copy": "שמירת עותק",
++    "Absolute destination path, including the new name. Existing files are never overwritten.": "נתיב יעד מוחלט, כולל השם החדש. קבצים קיימים אף פעם לא נדרסים.",
++    "Move to project": "העברה לפרויקט",
++    "Copy or move working files?": "להעתיק או להעביר את קבצי העבודה?",
++    "Shared workspaces can only be copied.": "ניתן רק להעתיק סביבות עבודה משותפות.",
++    "Copy (keep original)": "העתקה (שומר את המקור)",
++    "Move files": "העברת קבצים",
++    "Use this branch's configured remote? Git credentials and hooks are used.": "להשתמש ב-remote שהוגדר לענף הזה? נעשה שימוש בפרטי ההתחברות וב-hooks של Git.",
++    "Set upstream": "הגדרת upstream",
++    "Remote name for this branch": "שם ה-remote של הענף הזה",
++    "Working tree": "עץ עבודה",
++    "Select files first.": "בחרו קבצים קודם.",
++    "Discard unstaged changes?": "להשליך שינויים שאינם ב-stage?",
++    "Discard": "השלכה",
++    "Commit staged files?": "לבצע קומיט לקבצים שב-stage?",
++    "Git hooks and signing run as configured.": "Git hooks וחתימה פועלים כפי שהוגדרו.",
++    "Only the index is committed.": "רק מה שב-index נכלל בקומיט.",
++    "Resolve conflicting files in your editor, then stage.": "פתרו את הקבצים בקונפליקט בעורך שלכם, ואז הוסיפו ל-stage.",
++    "Delete branch?": "למחוק את הענף?",
++    "Only merged branches can be deleted here. Worktrees are kept.": "כאן ניתן למחוק רק ענפים שמוזגו. עצי עבודה נשמרים.",
++    "Merge branch?": "למזג את הענף?",
++    "Branch name": "שם הענף",
++    "Git uses its own credentials. Do not put passwords in remote URLs.": "Git משתמש בפרטי ההתחברות שלו. אל תכניסו סיסמאות לכתובות remote.",
++    "Local branches and commits are kept.": "ענפים וקומיטים מקומיים נשמרים.",
++    "Remote name": "שם ה-remote",
++    "For example: origin": "לדוגמה: origin",
++    "Remote URL": "כתובת ה-remote",
++    "Only a clean worktree without active conversations can be removed.": "ניתן להסיר רק עץ עבודה נקי ללא שיחות פעילות.",
++    "Git refuses dirty trees. The branch and history are kept.": "Git מסרב לעצים מלוכלכים. הענף וההיסטוריה נשמרים.",
++    "Custom": "מותאם אישית",
++    "Use Continue with ChatGPT in Accounts and keys below to sign in.": "להתחברות השתמשו ב-Continue with ChatGPT בחלק החשבונות והמפתחות שלמטה.",
++    "Signing in and choosing a default connection are separate steps.": "התחברות ובחירת חיבור ברירת מחדל הם שלבים נפרדים.",
++    "Automatic prefers ChatGPT on OpenAI's own endpoint.": "אוטומטי מעדיף ChatGPT בנקודת הקצה של OpenAI עצמה.",
++    "Use API key for compatible services, or no authentication for a local server.": "השתמשו במפתח API לשירותים תואמים, או ללא אימות עבור שרת מקומי.",
++    "Environment first, then saved credentials.": "קודם משתני סביבה, ואז פרטי התחברות שמורים.",
++    "Use a separate variable for a custom service to avoid reusing another service's key.": "השתמשו במשתנה נפרד לשירות מותאם כדי לא להשתמש שוב במפתח של שירות אחר.",
++    "Not installed. Freehand signs in to GitHub with it, and the model can use it from bash.": "לא מותקן. Freehand מתחבר איתו ל-GitHub, והמודל יכול להשתמש בו מתוך bash.",
++    "Not installed. Freehand runs commands with its bash.exe, and Git with it.": "לא מותקן. Freehand מריץ פקודות עם ה-bash.exe שלו, ואת Git איתו.",
++    "Freehand runs this hidden and shows its progress here.": "Freehand מריץ זאת במוסתר ומציג כאן את ההתקדמות.",
++    "Not in the MCP Registry: what to run was guessed from the repository.": "לא נמצא ב-MCP Registry: מה להריץ נוחש מתוך המאגר.",
++    "Skill files are limited to 1 MB.": "קובצי Skill מוגבלים ל-1MB.",
++    "Replace skill?": "להחליף את ה-Skill?",
++    "Reset invalid configuration?": "לאפס את התצורה הלא תקינה?",
++    "The original file is backed up, never discarded.": "הקובץ המקורי מגובה, לעולם לא נזרק.",
++    "Back up & reset": "גיבוי ואיפוס",
++    "Update postponed.": "העדכון נדחה.",
++    "Update check failed. Check your connection and try again; no update was installed.": "בדיקת העדכונים נכשלה. בדקו את החיבור ונסו שוב; לא הותקן עדכון.",
++    "Restarting to install the update.": "מפעיל מחדש כדי להתקין את העדכון.",
++    "Update downloaded. Check for updates again when ready to install.": "העדכון הורד. בדקו שוב אם יש עדכונים כשתהיו מוכנים להתקין.",
++    "Finish running tasks and close integrated terminals before installing.": "סיימו את המשימות הרצות וסגרו את המסופים המשולבים לפני ההתקנה.",
++    "Installation could not start. Your update is kept; check Service Health and try again.": "לא ניתן היה להתחיל את ההתקנה. העדכון נשמר; בדקו את תקינות השירות ונסו שוב.",
++    "Updates are available in installed releases, not development builds.": "עדכונים זמינים בגרסאות מותקנות, לא בגרסאות פיתוח.",
 +    "Saved connections": "חיבורים שמורים",
 +    "Connection name": "שם החיבור",
 +    "Service preset": "הגדרת שירות מוכנה",
@@ -5047,7 +5521,7 @@ index 7af9e1b..93451c9 100644
 +.wb-mcp-review p.warn { color: var(--amber); }
 +.workbench a.btn { text-decoration: none; display: inline-flex; align-items: center; }
 diff --git a/src/freehand/web/workbench.js b/src/freehand/web/workbench.js
-index 60c4f9d..53e2369 100644
+index 60c4f9d..94dff81 100644
 --- a/src/freehand/web/workbench.js
 +++ b/src/freehand/web/workbench.js
 @@ -25,7 +25,7 @@
@@ -5414,6 +5888,14 @@ index 60c4f9d..53e2369 100644
      document.documentElement.dataset.density = prefs.density;
      document.documentElement.dataset.font = prefs.font;
      document.documentElement.style.setProperty("--user-font-size", `${prefs.size || 14}px`);
+@@ -2693,6 +2976,7 @@
+     input.placeholder = tr("Ask anything, or describe a task", "问个问题，或描述你想完成的任务");
+     if (!view.state?.title && !$("title").isContentEditable) $("title").textContent = tr("New conversation", "新建会话");
+     window.freehandLanguage?.(prefs.language);
++    window.freehandDesktop?.setLanguage?.(prefs.language).catch(() => {});   // Windows desktop: the menus follow the language
+   }
+   const inbox = $("inbox");
+   inbox.prepend(activityGlyph());
 diff --git a/src/freehand/workbench.py b/src/freehand/workbench.py
 index bdf72d4..ac74022 100644
 --- a/src/freehand/workbench.py
@@ -5656,9 +6138,149 @@ index 0000000..fda6c2c
 +    assert.deepEqual(opened, expected);
 +  }
 +});
+diff --git a/tests/desktop_language_windows.js b/tests/desktop_language_windows.js
+new file mode 100644
+index 0000000..3a87f4f
+--- /dev/null
++++ b/tests/desktop_language_windows.js
+@@ -0,0 +1,134 @@
++// The desktop shell in Hebrew (unofficial Windows build): application menu, tray menu, update, recovery and About dialogs
++// follow the page's language (desktop/windows/language.js); the manual viewer picks the Hebrew manual and reads it right to left.
++const assert = require("node:assert/strict");
++const fs = require("node:fs");
++const path = require("node:path");
++const { test } = require("node:test");
++const lang = require("../desktop/windows/language.js");
++const { aboutInfo } = require("../desktop/windows/about.js");
++const { manualPayload, MANUAL_FILE_HE } = require("../desktop/windows/manual.js");
++
++const read = (...p) => fs.readFileSync(path.join(__dirname, "..", ...p), "utf8");
++const main = read("desktop", "main.js");
++const HEBREW = /[\u0590-\u05ff]/;
++
++test("every word of the application menu and the tray menu has a Hebrew label", () => {
++  const wanted = new Set();
++  for (const m of main.matchAll(/\bt\("([^"]+)"\)/g)) wanted.add(m[1]);
++  for (const m of main.matchAll(/lang\.role\("\w+", "([^"]+)"\)/g)) wanted.add(m[1]);
++  for (const m of read("desktop", "windows", "tray.js").matchAll(/\bt\("([^"]+)"\)/g)) wanted.add(m[1]);
++  for (const [, label] of main.matchAll(/\["\w+", "([A-Za-z ]+)", "Alt\+\d"\]/g)) wanted.add(label);   // the View items
++  for (const word of ["File", "Edit", "View", "Window", "Help", "Freehand Manual", "Check for Updates…", "About Freehand",
++    "Show Freehand", "Quit", "Minimize", "Close"]) wanted.add(word);
++  assert.ok(wanted.size >= 30, `found only ${wanted.size} labels`);
++  const names = new Set(["Git"]);                       // a product name stays in English
++  const missing = [...wanted].filter((w) => !names.has(w) && !HEBREW.test(lang.t(w, "he")));
++  assert.deepEqual(missing, []);
++  assert.equal(lang.t("File", "en"), "File");
++});
++
++test("every message of the update, recovery and About dialogs has a Hebrew text", () => {
++  const strings = new Set();
++  for (const file of [["desktop", "updates.js"], ["desktop", "main.js"], ["desktop", "windows", "about.js"]]) {
++    const text = read(...file);
++    for (const m of text.matchAll(/(?:message|detail|title): "([^"$`]{12,})"|buttons: \[([^\]]+)\]|"([A-Z][^"$`]{25,}[.…])"/g)) {
++      if (m[1]) strings.add(m[1]);
++      if (m[2]) for (const b of m[2].matchAll(/"([^"]+)"/g)) strings.add(b[1]);
++      if (m[3]) strings.add(m[3]);
++    }
++  }
++  const skip = /^(Missing|Update is no longer|Installer refused|Update download failed|Untrusted|Invalid|Not available|No window|No update|The bundled CLI is missing\. Reinstall|This Mac|This release is not marked|Missing update|Installation help|Microsoft;|Released builds include the CLI\. For a source checkout, install it with:\\n)/;
++  const missing = [...strings].filter((s) => !skip.test(s) && !HEBREW.test(lang.t(s, "he")));
++  assert.deepEqual(missing, []);
++});
++
++test("messages with a version or a name are translated, other languages stay English", () => {
++  assert.match(lang.t("Freehand 0.1.4-win.2 is available", "he"), /^Freehand 0\.1\.4-win\.2 [\u0590-\u05ff]+$/);
++  assert.match(lang.t("You're up to date on the stable channel.", "he"), /stable/);
++  assert.equal(lang.t("Freehand 1.0 is available", "en"), "Freehand 1.0 is available");
++  assert.equal(lang.set("zh"), "en");                  // only Hebrew is translated
++  assert.equal(lang.t("File"), "File");
++  assert.equal(lang.set("he"), "he");
++  assert.equal(lang.t("File"), "קובץ");
++  assert.deepEqual(lang.role("copy", "Copy"), { role: "copy", label: "העתקה" });
++  lang.set("en");
++  assert.deepEqual(lang.role("copy", "Copy"), { role: "copy" });
++  const out = lang.dialogOptions({ type: "info", message: "Update postponed.", detail: "Later", buttons: ["Download", "Later"], cancelId: 1 }, "he");
++  assert.equal(out.cancelId, 1);
++  assert.ok([out.message, out.detail, ...out.buttons].every((s) => HEBREW.test(s)));
++});
++
++test("the About window is translated line by line, and its facts stay as they were", () => {
++  const info = aboutInfo({ freehandUpstream: { tag: "v0.1.4", commit: "abcdef1234567" } }, "0.1.4-win.2");
++  const he = lang.dialogOptions(info, "he");
++  assert.match(he.title, /אודות Freehand/);
++  assert.match(he.detail, /microsoft\/FreeHand v0\.1\.4 \([\u0590-\u05ff]+ abcdef123456\)/);
++  assert.match(he.detail, /https:\/\/github\.com\/saharben\/freehand-windows/);
++  assert.match(he.detail, /ADADP AI LTD/);
++  assert.equal(he.buttons.length, 4);
++  assert.ok(he.buttons.every((b) => HEBREW.test(b)));
++  assert.equal(info.title, "About Freehand");           // English is unchanged
++});
++
++test("the page tells the shell its language and the shell rebuilds its menus", () => {
++  assert.match(read("desktop", "preload.js"), /setLanguage: process\.platform === "win32"/);
++  assert.match(main, /ipcMain\.handle\("set-language"[\s\S]*?buildMenu\(\);\s*if \(tray\) tray\.rebuild\(\);/);
++  assert.match(main, /lang\.set\(readState\(\)\.language\);\s*buildMenu\(\);/);            // right at the start
++  assert.match(read("src", "freehand", "web", "workbench.js"), /freehandDesktop\?\.setLanguage\?\.\(prefs\.language\)/);
++  assert.match(read("desktop", "electron-builder.win.js"), /"windows\/language\.js"/);
++});
++
++test("the tray menu is built again, with its words, when the language changes", () => {
++  const { createTray } = require("../desktop/windows/tray.js");
++  const { EventEmitter } = require("node:events");
++  const app = new EventEmitter();
++  const menus = [];
++  class Tray extends EventEmitter {
++    setToolTip() {} setContextMenu(m) { menus.push(m); } isDestroyed() { return false; } destroy() {}
++  }
++  const Menu = { buildFromTemplate: (items) => items };
++  const win = new EventEmitter();
++  let language = "en";
++  const tray = createTray({ app, Tray, Menu, Notification: null, image: {}, readState: () => ({}), remember() {},
++    checkUpdates() {}, getWindow: () => win, t: (s) => lang.t(s, language) });
++  tray.attach(win);
++  assert.deepEqual(menus.at(-1).map((i) => i.label).filter(Boolean), ["Show Freehand", "Check for Updates…", "Quit"]);
++  language = "he";
++  tray.rebuild();
++  assert.deepEqual(menus.at(-1).map((i) => i.label).filter(Boolean), ["הצגת Freehand", "בדיקת עדכונים…", "יציאה"]);
++});
++
++test("the manual viewer opens the Hebrew manual right to left, and falls back to English", () => {
++  const files = { [MANUAL_FILE_HE]: "# שלום", };
++  const reader = (file) => { if (file in files) return files[file]; if (/FREEHAND-MANUAL\.md$/.test(file)) return "# Hello"; throw new Error("gone"); };
++  const he = manualPayload(reader, "", false, "he");
++  assert.deepEqual([he.markdown, he.lang, he.rtl], ["# שלום", "he", true]);
++  const english = manualPayload(reader, "", false, "en");
++  assert.deepEqual([english.markdown, english.lang, english.rtl], ["# Hello", "en", false]);
++  const fallback = manualPayload((file) => { if (/\.he\.md$/.test(file)) throw new Error("gone"); return "# Hello"; }, "", false, "he");
++  assert.deepEqual([fallback.markdown, fallback.rtl], ["# Hello", false]);
++  const css = read("desktop", "windows", "manual", "viewer.css");
++  assert.match(css, /html\[data-dir="rtl"\] pre[^{]*\{[^}]*direction: ltr/);
++  assert.match(css, /html\[data-dir="rtl"\][^{]*\.mermaid[^{]*\{[^}]*direction: ltr/);
++  assert.match(read("desktop", "windows", "manual", "viewer.js"), /\.dir = payload\.rtl \? "rtl" : "ltr"/);
++});
++
++test("the Hebrew manual exists, has the same diagrams and sections, and keeps code in English", () => {
++  const en = read("desktop", "windows", "manual", "FREEHAND-MANUAL.md"), he = read("desktop", "windows", "manual", "FREEHAND-MANUAL.he.md");
++  const count = (text, re) => (text.match(re) || []).length;
++  assert.equal(count(he, /^```mermaid$/gm), count(en, /^```mermaid$/gm));
++  assert.equal(count(he, /^## /gm), count(en, /^## /gm));
++  assert.equal(count(he, /^### /gm), count(en, /^### /gm));
++  assert.equal(count(he, /^```/gm), count(en, /^```/gm));           // every code block and diagram is closed the same way
++  assert.ok(count(he, /[\u0590-\u05ff]/g) > 5000);
++  const code = (text) => {                                          // the fenced blocks that are not diagrams
++    const blocks = []; let open = null;
++    for (const line of text.split("\n")) {
++      if (open === null && /^```\w*$/.test(line)) open = { mermaid: line === "```mermaid", lines: [] };
++      else if (open && line === "```") { if (!open.mermaid) blocks.push(open.lines.join("\n")); open = null; }
++      else if (open) open.lines.push(line);
++    }
++    return blocks;
++  };
++  assert.deepEqual(code(he), code(en));                              // commands and paths are untouched
++});
 diff --git a/tests/desktop_manual_windows.js b/tests/desktop_manual_windows.js
 new file mode 100644
-index 0000000..cc9090c
+index 0000000..1e22944
 --- /dev/null
 +++ b/tests/desktop_manual_windows.js
 @@ -0,0 +1,108 @@
@@ -5685,9 +6307,9 @@ index 0000000..cc9090c
 +
 +test("the theme is the app's own, or the system's when it follows the system", () => {
 +  const fake = () => "# x";
-+  assert.deepEqual(manualPayload(fake, "light", true), { markdown: "# x", theme: "light", followSystem: false });
-+  assert.deepEqual(manualPayload(fake, "dark", false), { markdown: "# x", theme: "dark", followSystem: false });
-+  assert.deepEqual(manualPayload(fake, "", true), { markdown: "# x", theme: "dark", followSystem: true });
++  assert.deepEqual(manualPayload(fake, "light", true), { markdown: "# x", theme: "light", followSystem: false, lang: "en", rtl: false });
++  assert.deepEqual(manualPayload(fake, "dark", false), { markdown: "# x", theme: "dark", followSystem: false, lang: "en", rtl: false });
++  assert.deepEqual(manualPayload(fake, "", true), { markdown: "# x", theme: "dark", followSystem: true, lang: "en", rtl: false });
 +  assert.equal(manualPayload(() => { throw new Error("gone"); }, "", false).markdown, null);
 +});
 +
@@ -5715,8 +6337,8 @@ index 0000000..cc9090c
 +
 +test("Help -> Freehand Manual (F1) is a menu item of the Windows build and Settings has the same entry", () => {
 +  const main = read("desktop", "main.js");
-+  assert.match(main, /label: "Freehand Manual", accelerator: "F1", click: \(\) => openManual\(\)/);
-+  assert.match(main, /\.\.\.\(WINDOWS \? \[\{ label: "Freehand Manual"/);          // Windows only
++  assert.match(main, /label: t\("Freehand Manual"\), accelerator: "F1", click: \(\) => openManual\(\)/);
++  assert.match(main, /\.\.\.\(WINDOWS \? \[\{ label: t\("Freehand Manual"\)/);          // Windows only
 +  assert.match(main, /ipcMain\.handle\("open-manual"/);
 +  assert.match(read("desktop", "preload.js"), /openManual: process\.platform === "win32" \? \(\) => ipcRenderer\.invoke\("open-manual"\)/);
 +  const app = read("src", "freehand", "web", "app.js");
@@ -6158,6 +6780,96 @@ index 711bd64..9e7d2f3 100644
      # --version still works cleanly on win32
      with pytest.raises(SystemExit) as exc:
          cli.main(["--version"])
+diff --git a/tests/test_windows_acp.py b/tests/test_windows_acp.py
+new file mode 100644
+index 0000000..f6e05a5
+--- /dev/null
++++ b/tests/test_windows_acp.py
+@@ -0,0 +1,84 @@
++"""`freehand acp` through real pipes, with no console window (unofficial Windows port).
++
++Windows pipes cannot be polled with select(), so acp.py reads stdin in a thread there. This starts the real entry point the
++way an editor does (stdin, stdout and stderr are pipes; on Windows CREATE_NO_WINDOW and SW_HIDE), then does initialize,
++session/new and one prompt against an offline model, and checks the replies and the clean stop on end of input."""
++from __future__ import annotations
++
++import json
++import os
++import queue
++import subprocess
++import sys
++import threading
++import time
++
++from fakes import FakeResponses, say
++from freehand import session
++from freehand.runtime import oscompat
++
++
++def test_acp_over_real_pipes_without_a_console(tmp_path, monkeypatch):
++    home, work = tmp_path / "home", tmp_path / "work"
++    work.mkdir()
++    monkeypatch.setenv("FREEHAND_HOME", str(home))
++    srv = FakeResponses([[say("ACP over a pipe")]])
++    session.write_settings({"api_base": srv.url, "provider": "openai-responses", "api_key_env": "ACP_TEST_KEY",
++                            "model": "offline", "session_titles": "off"})
++    env = {k: v for k, v in os.environ.items() if not any(s in k for s in ("TOKEN", "API_KEY", "SECRET", "FREEHAND_SESSION"))}
++    env.update({"FREEHAND_HOME": str(home), "ACP_TEST_KEY": "offline-test", "PYTHONUTF8": "1"})
++    proc = subprocess.Popen([sys.executable, "-m", "freehand", "acp"], env=env, stdin=subprocess.PIPE,
++                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, **oscompat.hidden())
++    inbox: queue.Queue = queue.Queue()
++    threading.Thread(target=lambda: [inbox.put(json.loads(line)) for line in proc.stdout] or inbox.put(None),
++                     daemon=True).start()
++    seen: list[dict] = []
++    counter = [0]
++
++    def ask(method, params):
++        counter[0] += 1
++        proc.stdin.write((json.dumps({"jsonrpc": "2.0", "id": counter[0], "method": method, "params": params}) + "\n").encode())
++        proc.stdin.flush()
++        deadline = time.monotonic() + 60
++        while time.monotonic() < deadline:
++            msg = inbox.get(timeout=max(.01, deadline - time.monotonic()))
++            assert msg is not None, proc.stderr.read().decode(errors="replace")
++            seen.append(msg)
++            if msg.get("id") == counter[0]:
++                assert "error" not in msg, msg
++                return msg["result"]
++        raise AssertionError(f"no reply to {method}")
++
++    try:
++        hello = ask("initialize", {"protocolVersion": 1, "clientCapabilities": {}})
++        assert hello["protocolVersion"] == 1 and hello["agentCapabilities"]["loadSession"]
++        sid = ask("session/new", {"cwd": str(work), "mcpServers": []})["sessionId"]
++        assert sid
++        done = ask("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "Say hello"}]})
++        assert done["stopReason"] == "end_turn"
++        chunks = [m["params"]["update"] for m in seen if m.get("method") == "session/update"
++                  and m["params"]["update"]["sessionUpdate"] == "agent_message_chunk"]
++        assert "ACP over a pipe" in "".join(c["content"]["text"] for c in chunks)
++    finally:
++        proc.stdin.close()
++        try:
++            proc.wait(15)
++        except subprocess.TimeoutExpired:
++            proc.kill()
++            proc.wait()
++            raise AssertionError("freehand acp did not stop at the end of its input")
++        srv.close() if hasattr(srv, "close") else None
++    err = proc.stderr.read().decode(errors="replace")
++    assert "Traceback" not in err, err
++    assert proc.returncode == 0, err
++
++
++def test_the_stdin_reader_thread_feeds_a_queue_and_ends_with_an_empty_chunk():
++    from freehand import acp
++    r, w = os.pipe()
++    chunks = acp.stdin_chunks(r)
++    os.write(w, b'{"a":1}\n')
++    assert chunks.get(timeout=5) == b'{"a":1}\n'
++    os.close(w)
++    assert chunks.get(timeout=5) == b""
++    os.close(r)
 diff --git a/tests/test_windows_extras.py b/tests/test_windows_extras.py
 new file mode 100644
 index 0000000..eea0f97

@@ -98,6 +98,7 @@ try {
   }
   Copy-Item (Join-Path $repoRoot "vendor\manual\LICENSES.txt") $vendorDir -Force
   Copy-Item (Join-Path $repoRoot "docs\FREEHAND-MANUAL.md") (Join-Path $manualDir "FREEHAND-MANUAL.md") -Force
+  Copy-Item (Join-Path $repoRoot "docs\FREEHAND-MANUAL.he.md") (Join-Path $manualDir "FREEHAND-MANUAL.he.md") -Force
 
   $env:PYTHONUTF8 = "1"
   Step "Installing Python dependencies (uv, Python 3.12)"
@@ -109,9 +110,15 @@ try {
 
   if (-not $SkipTests) {
     Step "Required tests: the Windows port and the updater"
-    Run "Windows port tests" { uv run --no-sync pytest -q -rs -p no:cacheprovider tests/test_windows_port.py tests/test_windows_no_console.py tests/test_windows_extras.py } (Join-Path $Logs "tests-required.log")
-    Run "Updater tests" { node --test tests/desktop_updates_windows.js tests/desktop_updates.js tests/desktop_release_updates.js tests/desktop_about_windows.js tests/desktop_tray_windows.js tests/desktop_manual_windows.js tests/web_hebrew.js } (Join-Path $Logs "tests-required.log")
+    Run "Windows port tests" { uv run --no-sync pytest -q -rs -p no:cacheprovider tests/test_windows_port.py tests/test_windows_no_console.py tests/test_windows_extras.py tests/test_windows_acp.py } (Join-Path $Logs "tests-required.log")
+    Run "Updater tests" { node --test tests/desktop_updates_windows.js tests/desktop_updates.js tests/desktop_release_updates.js tests/desktop_about_windows.js tests/desktop_tray_windows.js tests/desktop_manual_windows.js tests/desktop_language_windows.js tests/web_hebrew.js } (Join-Path $Logs "tests-required.log")
     if ($FullSuite) {
+      Step "Upstream's ACP tests on Windows (information only)"
+      $ErrorActionPreference = "Continue"
+      uv run --no-sync pytest -q -rs -p no:cacheprovider tests/test_acp.py tests/test_acp_mcp.py 2>&1 |
+        Tee-Object -FilePath (Join-Path $Logs "tests-acp.log") | Select-Object -Last 40 | Out-Host
+      $global:LASTEXITCODE = 0
+      $ErrorActionPreference = "Stop"
       Step "Upstream's whole suite (information only)"
       $ErrorActionPreference = "Continue"
       uv run --no-sync pytest -q -p no:cacheprovider -m "not browser" tests 2>&1 |

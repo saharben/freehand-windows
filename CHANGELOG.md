@@ -2,12 +2,24 @@
 
 Changes in the unofficial Windows build. Upstream's own changes are in [FreeHand's changelog](https://github.com/microsoft/FreeHand/blob/main/CHANGELOG.md). Versions are `<upstream>-win.<n>` (see the README).
 
+## [0.1.4-win.2] - 2026-12-09
+
+### Added
+- **ACP on Windows.** `freehand acp` runs: a daemon thread reads stdin (Windows pipes cannot be polled with `select()`), writes are blocking, and the POSIX path is unchanged. The "not available" message of 0.1.4-win.1 is gone.
+  - Tests: `tests/test_windows_acp.py` starts `freehand acp` through real pipes with no console window, does initialize, a new session and one prompt; CI also runs `scripts/smoke-acp.js` against the installed `freehand.exe`, and upstream's `test_acp.py` and `test_acp_mcp.py` for information.
+- **Hebrew, more complete.**
+  - The application menu (File, Edit, View, Window, Help, with Freehand Manual, Check for Updates… and About Freehand), the tray menu, the update and recovery dialogs and the About window follow the page's language and are rebuilt when it changes (`desktop/windows/language.js`; the page reports its language with `freehandDesktop.setLanguage`).
+  - 138 more interface strings that had no Hebrew entry (messages, git and project dialogs, settings hints), and the desktop shell's own words.
+  - **Hebrew manual:** `docs/FREEHAND-MANUAL.he.md`. The viewer opens it when the language is Hebrew (English otherwise or if the file is missing) and lays it out right to left in its own window only, with code blocks and diagrams left to right.
+  - The About window is translated; it is a native dialog, so it is not laid out right to left.
+- The manual (English and Hebrew) and this changelog cover ACP and the Hebrew additions.
+
 ## [0.1.4-win.1] - 2026-12-09
 
 ### Changed
 - **Based on FreeHand v0.1.4** (microsoft/FreeHand). Upstream's changes: the browser interface no longer keeps its token in a cookie (#289), ACP sessions (#228), MCP workers started from the desktop app's bundled CLI (#348), better math in chat, stepping between images in the preview, undo and rewind that keep your own edits, and model fixes.
 - The Windows patch is ported to v0.1.4: the MCP stdio launcher still resolves `npx` and starts hidden, `${secret:...}` and `${gh:token}` still work in arguments, and the session MCP workers (`acp_mcp.py`) start hidden in their own process group and are stopped with `taskkill /T`.
-- `freehand acp` does not run on Windows yet (it waits on the stdin pipe with `select()`); it says so and exits.
+- `freehand acp` did not run on Windows in this release (it waits on the stdin pipe with `select()`); it said so and exited. Fixed in 0.1.4-win.2.
 - The new undo/rewind merge and blob reads start `git` without a console window; the hidden-console test caught both.
 - Hebrew strings for the new image preview buttons. The manual now describes v0.1.4.
 

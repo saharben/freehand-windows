@@ -64,6 +64,12 @@ try {
     -ContentType "application/json" -Body "{}" -TimeoutSec 20 | Out-Null
 } catch { Write-Host "shutdown answered: $($_.Exception.Message)" }
 
+Write-Host "==> freehand acp over real pipes, no console window"
+$acpWork = Join-Path $fhHome "acp-work"
+New-Item -ItemType Directory -Force -Path $acpWork | Out-Null
+& node (Join-Path $PSScriptRoot "smoke-acp.js") $cli $fhHome $acpWork
+if ($LASTEXITCODE) { throw "The freehand acp smoke test failed ($LASTEXITCODE)" }
+
 Write-Host "==> Desktop app smoke check (FREEHAND_DESKTOP_SMOKE=1)"
 $code = WaitProcess $app.FullName @() 180 @{ FREEHAND_DESKTOP_SMOKE = "1"; FREEHAND_HOME = $fhHome }
 Write-Host "app smoke exit code: $code"
@@ -125,9 +131,48 @@ $skillsUi = $LASTEXITCODE
 Write-Host "==> Help / Settings: the Freehand Manual viewer"
 & node (Join-Path $PSScriptRoot "smoke-manual-ui.js") $debugPort
 $manualUi = $LASTEXITCODE
+# Hebrew: the page is switched to Hebrew, the shell must record it, and the manual viewer must show the Hebrew manual right to
+# left. Then the native menu bar and the About window are pictured (a desktop screenshot after keys sent to the window; the
+# pictures are best effort, the checks above are not).
+Write-Host "==> Hebrew: page, manual viewer, application menu and About window"
+$env:SMOKE_SHOTS = Join-Path (Get-Location) "out\logs\hebrew-ui"
+New-Item -ItemType Directory -Force -Path $env:SMOKE_SHOTS | Out-Null
+& node (Join-Path $PSScriptRoot "smoke-hebrew-ui.js") $debugPort (Join-Path $env:APPDATA "$name\state.json")
+$hebrewUi = $LASTEXITCODE
+try {
+  Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+  Add-Type -Namespace Win -Name Native -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h); [DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int n);'
+  function DesktopShot([string] $file) {
+    $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+    $bmp.Save((Join-Path $env:SMOKE_SHOTS $file)); $g.Dispose(); $bmp.Dispose()
+  }
+  $mainWin = Get-Process -Name $name -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -eq "Freehand" } | Select-Object -First 1
+  if (-not $mainWin) { $mainWin = MainWindow 10 }
+  [void][Win.Native]::ShowWindow($mainWin.MainWindowHandle, 9)
+  [void][Win.Native]::SetForegroundWindow($mainWin.MainWindowHandle)
+  Start-Sleep -Seconds 2
+  [System.Windows.Forms.SendKeys]::SendWait("%"); Start-Sleep -Milliseconds 700
+  [System.Windows.Forms.SendKeys]::SendWait("{DOWN}"); Start-Sleep -Seconds 1
+  DesktopShot "hebrew-menu-file.png"
+  [System.Windows.Forms.SendKeys]::SendWait("{ESC}{ESC}"); Start-Sleep -Milliseconds 500
+  [System.Windows.Forms.SendKeys]::SendWait("%"); Start-Sleep -Milliseconds 500
+  foreach ($i in 1..4) { [System.Windows.Forms.SendKeys]::SendWait("{RIGHT}"); Start-Sleep -Milliseconds 300 }
+  [System.Windows.Forms.SendKeys]::SendWait("{DOWN}"); Start-Sleep -Seconds 1
+  DesktopShot "hebrew-menu-help.png"
+  foreach ($i in 1..4) { [System.Windows.Forms.SendKeys]::SendWait("{DOWN}"); Start-Sleep -Milliseconds 300 }
+  [System.Windows.Forms.SendKeys]::SendWait("{DOWN}"); Start-Sleep -Milliseconds 300
+  DesktopShot "hebrew-menu-help-about.png"
+  [System.Windows.Forms.SendKeys]::SendWait("{ENTER}"); Start-Sleep -Seconds 3
+  DesktopShot "hebrew-about.png"
+  [System.Windows.Forms.SendKeys]::SendWait("{ENTER}"); Start-Sleep -Seconds 1
+} catch { Write-Host "No desktop pictures of the Hebrew menu and About window: $($_.Exception.Message)" }
 Get-Process -Name $name -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Get-Process -Name freehand -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 2
+if ($hebrewUi -ne 0) { throw "The Hebrew UI smoke test failed ($hebrewUi)" }
 if ($skillsUi -ne 0) { throw "The Settings -> Skills smoke test failed ($skillsUi)" }
 if ($manualUi -ne 0) { throw "The Freehand Manual smoke test failed ($manualUi)" }
 
