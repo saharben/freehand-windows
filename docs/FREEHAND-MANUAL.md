@@ -1,6 +1,6 @@
 # Freehand: overview and manual
 
-This manual has four parts: what Freehand is, what the unofficial Windows build adds, a few recommended workflows, and short troubleshooting notes. It describes upstream FreeHand v0.1.3 and the unofficial Windows build 0.1.3-win.4.
+This manual has four parts: what Freehand is, what the unofficial Windows build adds, a few recommended workflows, and short troubleshooting notes. It describes upstream FreeHand v0.1.4 and the unofficial Windows build 0.1.4-win.1.
 
 ## Contents
 
@@ -52,6 +52,7 @@ flowchart TD
 - Git in the app: status, diffs, stage, commit, branches, fetch, pull, push, and pull requests through `gh`.
 - Worktrees, an integrated terminal, and previews of files and local sites.
 - Sessions: search, rename, pin, archive, export as a web page, and a trash you can restore from.
+- New in v0.1.4: math in replies renders better, you can step and swipe between images in the preview, and undo and rewind keep your own edits. ACP sessions (`freehand acp`) let editors and other tools drive Freehand with per-session MCP servers, but they are not available in the Windows build yet. The browser interface no longer keeps its sign-in token in a cookie: the page removes it from the address and sends it in a header (upstream #289).
 
 ### Settings sections
 
@@ -179,6 +180,7 @@ A release is named `<upstream version>-win.<n>` and tagged `v<version>`. For exa
 | 0.1.3-win.2 | 9 Dec 2026 | Tray on close, About Freehand, Settings → GitHub, MCP installer, skill installer. Fixes: cmd window at start, duplicate model groups, unreadable dropdowns, skill removal |
 | 0.1.3-win.3 | 9 Dec 2026 | Import… sends a `.zip` to the skill installer and refuses binary files. CI drives the Skills page |
 | 0.1.3-win.4 | 9 Dec 2026 | **Help → Freehand Manual** (`F1`) and Settings → **Freehand Manual**: this manual in an offline viewer with diagrams. Hebrew (עברית) in Settings → Appearance → Language |
+| 0.1.4-win.1 | 9 Dec 2026 | Based on FreeHand v0.1.4: the token-in-cookie security fix, math and image preview, undo that keeps your edits. The Windows patch is ported to its bundled-CLI MCP workers; `freehand acp` is not available yet |
 
 ### Where data and secrets live
 
@@ -193,6 +195,7 @@ A release is named `<upstream version>-win.<n>` and tagged `v<version>`. For exa
 
 - The model's shell is Git Bash, where paths look like `/c/...`.
 - Persistent MCP servers restart on every call.
+- `freehand acp` (ACP sessions, new in v0.1.4) does not run on Windows yet and says so.
 - You can't paste a clipboard image in the terminal interface, and the terminal theme can't detect the background colour.
 - The MCP installer runs the server's code, so add only servers you trust. Only stdio packages and remotes are supported, and a command guessed from a repository may need editing.
 - winget installs can ask for Windows permission, and Freehand may need a restart to see a newly installed tool.

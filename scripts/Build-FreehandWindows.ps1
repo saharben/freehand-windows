@@ -13,11 +13,11 @@
   Needs Git for Windows, Node.js 22.12+ and uv (-InstallMissing installs them with winget).
 
 .EXAMPLE
-  powershell -ExecutionPolicy Bypass -File scripts\Build-FreehandWindows.ps1 -Ref v0.1.3 -InstallMissing
+  powershell -ExecutionPolicy Bypass -File scripts\Build-FreehandWindows.ps1 -Ref v0.1.4 -InstallMissing
 #>
 [CmdletBinding()]
 param(
-  [string] $Ref = "v0.1.3",
+  [string] $Ref = "v0.1.4",
   # The app version: <upstream>-win.<n> for releases. Local builds default to <upstream>-win.0, which every release
   # of the same upstream version updates.
   [string] $Version = "",

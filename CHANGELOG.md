@@ -2,6 +2,15 @@
 
 Changes in the unofficial Windows build. Upstream's own changes are in [FreeHand's changelog](https://github.com/microsoft/FreeHand/blob/main/CHANGELOG.md). Versions are `<upstream>-win.<n>` (see the README).
 
+## [0.1.4-win.1] - 2026-12-09
+
+### Changed
+- **Based on FreeHand v0.1.4** (microsoft/FreeHand). Upstream's changes: the browser interface no longer keeps its token in a cookie (#289), ACP sessions (#228), MCP workers started from the desktop app's bundled CLI (#348), better math in chat, stepping between images in the preview, undo and rewind that keep your own edits, and model fixes.
+- The Windows patch is ported to v0.1.4: the MCP stdio launcher still resolves `npx` and starts hidden, `${secret:...}` and `${gh:token}` still work in arguments, and the session MCP workers (`acp_mcp.py`) start hidden in their own process group and are stopped with `taskkill /T`.
+- `freehand acp` does not run on Windows yet (it waits on the stdin pipe with `select()`); it says so and exits.
+- The new undo/rewind merge and blob reads start `git` without a console window; the hidden-console test caught both.
+- Hebrew strings for the new image preview buttons. The manual now describes v0.1.4.
+
 ## [0.1.3-win.4] - 2026-12-09
 
 ### Added
