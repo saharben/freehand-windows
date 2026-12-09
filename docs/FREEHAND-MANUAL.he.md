@@ -138,7 +138,7 @@ flowchart TD
 
 - **Git Bash.** פקודות המודל, `!commands` ו-hooks רצים ב-`bash.exe` של Git for Windows. ה-`bash.exe` של WSL אף פעם לא בשימוש. נתיבי Windows נראים כמו `/c/...` בתוך המעטפת הזאת.
 - **ConPTY.** הטרמינל המשולב משתמש ב-ConPTY של Windows דרך `pywinpty`.
-- **ACP.** `freehand acp` רץ ב-Windows כמו ב-Linux וב-macOS: JSON-RPC דרך stdin ו-stdout. אי אפשר לבצע polling על צינורות ב-Windows, ולכן thread ברקע קורא את stdin והכתיבות חוסמות. שרתי ה-MCP של הסשן מתחילים מוסתרים בקבוצת תהליכים משלהם ונעצרים עם `taskkill /T`.
+- **ACP.** `freehand acp` רץ ב-Windows כמו ב-Linux וב-macOS: JSON-RPC דרך stdin ו-stdout. אי אפשר לבצע polling על צינורות ב-Windows, ולכן thread ברקע קורא את stdin והכתיבות חוסמות. ל-Python ב-Windows אין sockets של Unix, ולכן המתווך שמאפשר לפקודות `freehand mcp` של המודל להגיע לשרתי ה-MCP של הסשן מאזין לפורט בלולאה מקומית (loopback), וכל בקשה נושאת סוד ששמור בתיקיית הסשן עצמה. שרתי ה-MCP האלה מתחילים מוסתרים בקבוצת תהליכים משלהם ונעצרים עם `taskkill /T`.
 - **קונסולות מוסתרות.** תהליכי רקע (git, bash, hooks, שרתי MCP) מתחילים בלי קונסולה, כך שאף חלון לא מהבהב. מאז win.2, למפעיל שהאפליקציה מתחילה אין קונסולה בכלל.
 
 ### תכונות שהגרסה ל-Windows מוסיפה

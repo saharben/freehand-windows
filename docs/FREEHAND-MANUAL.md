@@ -138,7 +138,7 @@ The app only reads releases from saharben/freehand-windows, never Microsoft's re
 
 - **Git Bash.** The model's commands, `!commands` and hooks run in Git for Windows' `bash.exe`. WSL's `bash.exe` is never used. Windows paths look like `/c/...` inside that shell.
 - **ConPTY.** The integrated terminal uses Windows' ConPTY through `pywinpty`.
-- **ACP.** `freehand acp` runs on Windows like on Linux and macOS: JSON-RPC over stdin and stdout. Windows pipes can't be polled, so a background thread reads stdin, and writes block. Its session MCP servers start hidden in a process group of their own and are stopped with `taskkill /T`.
+- **ACP.** `freehand acp` runs on Windows like on Linux and macOS: JSON-RPC over stdin and stdout. Windows pipes can't be polled, so a background thread reads stdin, and writes block. Python on Windows has no Unix sockets, so the broker that lets the model's `freehand mcp` commands reach the session's MCP servers listens on a loopback port and every request carries a secret kept in the session's own folder. Those servers start hidden in a process group of their own and are stopped with `taskkill /T`.
 - **Hidden consoles.** Background processes (git, bash, hooks, MCP servers) start without a console, so no window flashes. Since win.2, the launcher the desktop app starts has no console at all.
 
 ### Features added by the Windows build

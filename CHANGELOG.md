@@ -5,7 +5,7 @@ Changes in the unofficial Windows build. Upstream's own changes are in [FreeHand
 ## [0.1.4-win.2] - 2026-12-09
 
 ### Added
-- **ACP on Windows.** `freehand acp` runs: a daemon thread reads stdin (Windows pipes cannot be polled with `select()`), writes are blocking, and the POSIX path is unchanged. The "not available" message of 0.1.4-win.1 is gone.
+- **ACP on Windows.** `freehand acp` runs: a daemon thread reads stdin (Windows pipes cannot be polled with `select()`), writes are blocking, and the POSIX path is unchanged. The session MCP broker (`acp_mcp.py`) uses a loopback port with a per-session secret instead of a Unix socket, because Python on Windows has no `AF_UNIX`. The "not available" message of 0.1.4-win.1 is gone.
   - Tests: `tests/test_windows_acp.py` starts `freehand acp` through real pipes with no console window, does initialize, a new session and one prompt; CI also runs `scripts/smoke-acp.js` against the installed `freehand.exe`, and upstream's `test_acp.py` and `test_acp_mcp.py` for information.
 - **Hebrew, more complete.**
   - The application menu (File, Edit, View, Window, Help, with Freehand Manual, Check for Updates… and About Freehand), the tray menu, the update and recovery dialogs and the About window follow the page's language and are rebuilt when it changes (`desktop/windows/language.js`; the page reports its language with `freehandDesktop.setLanguage`).

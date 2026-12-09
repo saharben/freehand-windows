@@ -1192,24 +1192,26 @@ index e6412e4..b57183c 100644
                  break
              buffer += chunk
 diff --git a/src/freehand/acp_mcp.py b/src/freehand/acp_mcp.py
-index 47d9341..4751d6c 100644
+index 47d9341..44191cc 100644
 --- a/src/freehand/acp_mcp.py
 +++ b/src/freehand/acp_mcp.py
-@@ -6,13 +6,11 @@ A separate process group per server lets cancellation stop HTTP requests as well
+@@ -6,13 +6,13 @@ A separate process group per server lets cancellation stop HTTP requests as well
  from __future__ import annotations
  
  import contextlib
 -import fcntl
++import hmac
  import json
  import os
  import queue
  import re
++import secrets
  import shutil
 -import signal
  import socket
  import subprocess
  import sys
-@@ -23,6 +21,12 @@ from typing import Any, Callable
+@@ -23,6 +23,12 @@ from typing import Any, Callable
  from urllib.parse import urlsplit
  
  from freehand import mcp, session
@@ -1222,7 +1224,16 @@ index 47d9341..4751d6c 100644
  
  MAX_BYTES = 16 * 1024 * 1024
  MARKER = ".state/acp-mcp.json"
-@@ -167,7 +171,7 @@ class Slot:
+@@ -139,7 +145,7 @@ class Remote:
+         if self.spec.get("_acp_removed"):
+             raise mcp.McpError("This MCP server is no longer supplied by the ACP client.")
+         try:
+-            return mcp._sock_call(Path(self.spec["_acp_socket"]),
++            return mcp._sock_call(self.spec["_acp_socket"],
+                                   {"name": self.name, "method": method, "timeout": self.timeout, **params},
+                                   self.timeout + 2)["result"]
+         except (OSError, ValueError, KeyError, mcp.McpError):
+@@ -167,7 +173,7 @@ class Slot:
              if proc:
                  # Killing the whole group also closes any browser/MCP descendants started by the server.
                  with contextlib.suppress(ProcessLookupError):
@@ -1231,7 +1242,7 @@ index 47d9341..4751d6c 100644
                  proc.wait()
                  proc.stdin.close()
                  proc.stdout.close()
-@@ -188,7 +192,7 @@ class Slot:
+@@ -188,7 +194,7 @@ class Slot:
                                 else [sys.executable, "-m", "freehand.acp_mcp"])
                      self.proc = subprocess.Popen(command,
                                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -1240,15 +1251,60 @@ index 47d9341..4751d6c 100644
                      proc, replies = self.proc, self.replies
                      proc.stdin.write((json.dumps({"name": self.name, "spec": self.spec}) + "\n").encode())
  
-@@ -238,7 +242,7 @@ class Broker:
+@@ -236,12 +242,21 @@ class Broker:
+         self.slots = {name: Slot(name, spec) for name, spec in specs.items()}
+         self.root: Path | None = None
          self.sock: socket.socket | None = None
++        self.token = ""
          try:
              old = binding(directory, reconnect=True) or {}
 -            self.root = Path(tempfile.mkdtemp(prefix="freehand-acp-", dir="/tmp"))
-+            self.root = Path(tempfile.mkdtemp(prefix="freehand-acp-", dir=None if oscompat.WINDOWS else "/tmp"))
-             self.path = self.root / "mcp.sock"
-             self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-             self.sock.bind(str(self.path))
+-            self.path = self.root / "mcp.sock"
+-            self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+-            self.sock.bind(str(self.path))
++            if hasattr(socket, "AF_UNIX"):
++                self.root = Path(tempfile.mkdtemp(prefix="freehand-acp-", dir=None if oscompat.WINDOWS else "/tmp"))
++                self.path = str(self.root / "mcp.sock")
++                self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
++                self.sock.bind(self.path)
++            else:
++                # Windows' Python has no AF_UNIX: a port on the loopback interface, and a secret that only the
++                # session's own marker file (in the person's profile) holds, which every request must carry
++                self.token = secrets.token_urlsafe(24)
++                self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
++                self.sock.bind(("127.0.0.1", 0))
++                self.path = f"{mcp.TCP_PREFIX}127.0.0.1:{self.sock.getsockname()[1]}:{self.token}"
+             self.sock.listen(16)
+             self.sock.settimeout(.1)
+             removed = sorted(set(old.get("names", []) + old.get("removed", [])) - specs.keys())
+@@ -249,7 +264,7 @@ class Broker:
+             info = metadata(directory)
+             info["acp_mcp_names"] = sorted(set(removed) | specs.keys())
+             session._atomic_write_json(directory / "session.json", info)
+-            session._atomic_write_json(directory / MARKER, {"socket": str(self.path), "names": list(specs),
++            session._atomic_write_json(directory / MARKER, {"socket": self.path, "names": list(specs),
+                                                            "removed": removed})
+             self.thread = threading.Thread(target=self.serve, name="freehand-acp-mcp", daemon=True)
+             self.thread.start()
+@@ -281,6 +296,8 @@ class Broker:
+                 try:
+                     with conn.makefile("rb") as stream:
+                         msg = json.loads(stream.readline(MAX_BYTES + 1))
++                    if self.token and not hmac.compare_digest(str(msg.pop("token", "")).encode(), self.token.encode()):
++                        raise ValueError("bad token")
+                     if self.closed.is_set():
+                         return
+                     result = self.slots[msg["name"]].request(
+@@ -306,7 +323,8 @@ class Broker:
+         for slot in self.slots.values():
+             slot.stop()
+         self.thread.join(1)
+-        shutil.rmtree(self.root)
++        if self.root:
++            shutil.rmtree(self.root)
+         self.lease.close()
+ 
+ 
 diff --git a/src/freehand/cli.py b/src/freehand/cli.py
 index bcd3f07..8f56770 100644
 --- a/src/freehand/cli.py
@@ -1988,7 +2044,7 @@ index 722efe3..d346fa3 100644
      timer.start()
      try:
 diff --git a/src/freehand/mcp.py b/src/freehand/mcp.py
-index 28c7c0c..231cd73 100644
+index 28c7c0c..d302175 100644
 --- a/src/freehand/mcp.py
 +++ b/src/freehand/mcp.py
 @@ -24,6 +24,7 @@ import json
@@ -2184,7 +2240,31 @@ index 28c7c0c..231cd73 100644
                  self.transport.version = str(hello.get("protocolVersion") or PROTOCOL)
              self.transport.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
          except BaseException:
-@@ -386,7 +510,7 @@ class PersistentClient:
+@@ -285,10 +409,20 @@ def _socket_path(name: str, spec: dict[str, Any]) -> Path:
+     return path
+ 
+ 
+-def _sock_call(sock_path: Path, payload: dict[str, Any], timeout: float) -> dict[str, Any]:
+-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
++TCP_PREFIX = "tcp:"          # unofficial Windows port: "tcp:127.0.0.1:<port>:<secret>" where a socket file would be
++
++
++def _sock_call(sock_path: Path | str, payload: dict[str, Any], timeout: float) -> dict[str, Any]:
++    address = str(sock_path)
++    if address.startswith(TCP_PREFIX):       # Windows' Python has no AF_UNIX; the secret rides in the request
++        host, port, secret = address[len(TCP_PREFIX):].split(":", 2)
++        payload = {**payload, "token": secret}
++        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
++    else:
++        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
++    with sock as s:
+         s.settimeout(timeout)
+-        s.connect(str(sock_path))
++        s.connect((host, int(port)) if address.startswith(TCP_PREFIX) else address)
+         s.sendall((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
+         s.shutdown(socket.SHUT_WR)
+         chunks: list[bytes] = []
+@@ -386,7 +520,7 @@ class PersistentClient:
          prefix = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, "-m", "freehand"]
          subprocess.Popen([*prefix, "mcp", "_daemon", self.name],
                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -6792,10 +6872,10 @@ index 711bd64..9e7d2f3 100644
          cli.main(["--version"])
 diff --git a/tests/test_windows_acp.py b/tests/test_windows_acp.py
 new file mode 100644
-index 0000000..3846b27
+index 0000000..58422c3
 --- /dev/null
 +++ b/tests/test_windows_acp.py
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,119 @@
 +"""`freehand acp` through real pipes, with no console window (unofficial Windows port).
 +
 +Windows pipes cannot be polled with select(), so acp.py reads stdin in a thread there. This starts the real entry point the
@@ -6810,6 +6890,8 @@ index 0000000..3846b27
 +import sys
 +import threading
 +import time
++
++import pytest
 +
 +from fakes import FakeResponses, say
 +from freehand import session
@@ -6886,6 +6968,33 @@ index 0000000..3846b27
 +    os.close(w)
 +    assert chunks.get(timeout=5) == b""
 +    os.close(r)
++
++
++def test_the_session_mcp_broker_uses_a_loopback_port_and_a_secret_where_python_has_no_af_unix(tmp_path, monkeypatch):
++    """Windows' Python has no socket.AF_UNIX: the broker listens on 127.0.0.1 and every request must carry the secret that
++    only the session's marker file holds."""
++    import socket
++    from freehand import acp_mcp, mcp
++    monkeypatch.delattr(socket, "AF_UNIX", raising=False)
++    (tmp_path / ".state").mkdir()
++    (tmp_path / "session.json").write_text("{}")
++    broker = acp_mcp.Broker(tmp_path, {"s": {"command": "x"}})
++    try:
++        broker.slots["s"].request = lambda msg, allowed: {"tools": ["t"]}
++        address = acp_mcp.binding(tmp_path)["socket"]
++        assert address.startswith(mcp.TCP_PREFIX + "127.0.0.1:")
++        assert mcp._sock_call(address, {"name": "s", "method": "tools"}, 5)["result"] == {"tools": ["t"]}
++        wrong = address.rsplit(":", 1)[0] + ":not-the-secret"
++        with pytest.raises(mcp.McpError):
++            mcp._sock_call(wrong, {"name": "s", "method": "tools"}, 5)
++        with pytest.raises(mcp.McpError):                                  # no secret at all
++            host, port = address[len(mcp.TCP_PREFIX):].split(":")[:2]
++            with socket.create_connection((host, int(port)), 5) as raw:
++                raw.sendall(b'{"name": "s", "method": "tools"}\n')
++                answer = json.loads(raw.makefile("rb").readline())
++            raise mcp.McpError(answer["error"]) if "error" in answer else AssertionError(answer)
++    finally:
++        broker.close()
 diff --git a/tests/test_windows_extras.py b/tests/test_windows_extras.py
 new file mode 100644
 index 0000000..a18a495
