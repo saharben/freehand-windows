@@ -2,6 +2,15 @@
 
 Changes in the unofficial Windows build. Upstream's own changes are in [FreeHand's changelog](https://github.com/microsoft/FreeHand/blob/main/CHANGELOG.md). Versions are `<upstream>-win.<n>` (see the README).
 
+## [0.1.4-win.3] - 2026-12-09
+
+### Fixed
+- **ACP, the rest of it.** Running upstream's own ACP tests on Windows found three real bugs, now fixed, and four assumptions in the tests:
+  - A client that stops reading stdout held the agent open: the blocking write could not time out. A helper thread now does the write and the writer gives up after `STALL_S`, as on POSIX, so the agent ends and nothing waits for room.
+  - The tests' process checks used `os.kill(pid, 0)`, which on Windows ends the process (or fails with WinError 87), and Git Bash's `$$` is not a Windows pid. They use `tests/pidutil.py` and `/proc/$$/winpid`.
+  - The tests compared `pwd` (an MSYS path, `/c/Users/...`) with a Windows path; they use `pwd -W`. The "prompt taken first" test imported `fcntl` directly; it uses the same lock shim as the product. The broker has no private socket folder on Windows (it listens on 127.0.0.1 with a secret), and the marker-path check used `/` where Windows has `\`.
+- CI runs upstream's `test_acp.py` and `test_acp_mcp.py` as required tests on the Windows runner.
+
 ## [0.1.4-win.2] - 2026-12-09
 
 ### Added
