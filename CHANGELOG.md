@@ -2,6 +2,20 @@
 
 Changes in the unofficial Windows build. Upstream's own changes are in [FreeHand's changelog](https://github.com/microsoft/FreeHand/blob/main/CHANGELOG.md). Versions are `<upstream>-win.<n>` (see the README).
 
+## [0.1.3-win.3] - 2026-12-09
+
+### Fixed
+- **Settings → Skills → Import… loaded a .zip as text.**
+  - Cause: Import… read whatever file was picked with `file.text()` and put it in the "Write a skill" editor. Its name came from the file name with only `.md` removed, so a .zip showed up as `PK…` garbage named `android-kotlin-skill.zip`.
+  - A .zip, detected by its name or by its `PK` start, now goes to the skill installer, which shows the preview before anything is installed.
+  - Any other file that is not UTF-8 text is refused with a message.
+  - The name comes from the SKILL.md front matter; otherwise it is a slug of the file name without its extensions.
+  - The picker offers Markdown files only.
+- The empty-state text now mentions **Install…** for a .zip or a GitHub repository.
+
+### Added
+- **CI:** the installer smoke test drives Settings → Skills in the installed app through the DevTools protocol. It clicks **Import…** and **Install… → Choose a .zip…**, answers the file chooser with `tests/fixtures/android-kotlin-skill.zip`, and checks that the skill is installed whole.
+
 ## [0.1.3-win.2] - 2026-12-09
 
 ### Added

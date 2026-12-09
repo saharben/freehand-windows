@@ -109,8 +109,22 @@ Start-Process -FilePath $app.FullName | Out-Null
 if (-not (MainWindow 30)) { throw "Starting the app again did not show its hidden window" }
 Write-Host "Hidden to the tray, and shown again by a second start."
 Get-Process -Name $name -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+
+# Settings -> Skills, driven in the installed app through the DevTools protocol: Import… with the android-kotlin .zip
+# (it must show the installer's preview), Import… with a binary file (refused), and Install… -> Choose a .zip… ->
+# Install (the whole skill folder lands in FREEHAND_HOME\skills). File choosers are answered over the protocol.
+Write-Host "==> Settings -> Skills: Import... and Install... with a .zip"
+$debugPort = 9333
+$env:SMOKE_SHOTS = Join-Path (Get-Location) "out\logs\skills-ui"
+Start-Process -FilePath $app.FullName -ArgumentList "--remote-debugging-port=$debugPort" | Out-Null
+if (-not (MainWindow 60)) { throw "The app's window did not appear" }
+$fixture = Join-Path $PSScriptRoot "..\tests\fixtures\android-kotlin-skill.zip"
+& node (Join-Path $PSScriptRoot "smoke-skills-ui.js") $debugPort $fixture $fhHome
+$skillsUi = $LASTEXITCODE
+Get-Process -Name $name -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Get-Process -Name freehand -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 2
+if ($skillsUi -ne 0) { throw "The Settings -> Skills smoke test failed ($skillsUi)" }
 
 Write-Host "==> Silent uninstall"
 $uninstaller = Get-ChildItem $dir -Filter "Uninstall*.exe" | Select-Object -First 1

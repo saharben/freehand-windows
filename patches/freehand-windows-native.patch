@@ -3380,7 +3380,7 @@ index 7af9e1b..93451c9 100644
 +.wb-mcp-review p.warn { color: var(--amber); }
 +.workbench a.btn { text-decoration: none; display: inline-flex; align-items: center; }
 diff --git a/src/freehand/web/workbench.js b/src/freehand/web/workbench.js
-index e807de1..bf2614d 100644
+index e807de1..af53bdd 100644
 --- a/src/freehand/web/workbench.js
 +++ b/src/freehand/web/workbench.js
 @@ -25,7 +25,7 @@
@@ -3610,7 +3610,56 @@ index e807de1..bf2614d 100644
      async skills(body) {
        const data = await request("skills");
        if (!active(body)) return;
-@@ -2500,10 +2704,61 @@
+@@ -2488,22 +2692,98 @@
+       };
+       const upload = el("input"); upload.type = "file"; upload.accept = ".md,text/markdown"; upload.hidden = true;
+       upload.setAttribute("aria-label", "Import SKILL.md");
++      // Import… is for one SKILL.md. A .zip (by its name, or by its "PK" start) goes to the installer below, which
++      // shows what is in it before anything is installed; anything else that is not UTF-8 text is refused, not shown
++      // as garbage in the editor (win.2 loaded a .zip's bytes there, named "….zip").
++      const readBase64 = (file) => new Promise((resolve, reject) => {
++        const reader = new FileReader();
++        reader.onload = () => resolve(String(reader.result).split(",", 2)[1] || "");
++        reader.onerror = () => reject(new Error("The file could not be read."));
++        reader.readAsDataURL(file);
++      });
++      const previewArchive = async (file) => {
++        if (file.size > 40e6) throw new Error("Archives are limited to 40 MB.");
++        installer.hidden = false;
++        found.replaceChildren(text("Reading…"));
++        showPreview(await post("skill-preview", { zip_base64: await readBase64(file), filename: file.name }));
++        found.scrollIntoView({ block: "nearest" });
++      };
++      // a skill name from a file name: its extensions dropped, lower case, other characters as dashes
++      const slugOf = (filename) => {
++        let base = filename.replace(/\.[^.]*$/, "");
++        while (/\.(zip|md|markdown|txt)$/i.test(base)) base = base.replace(/\.[^.]*$/, "");
++        if (/^skill$/i.test(base)) return "";
++        return base.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^[-_]+|[-_]+$/g, "").slice(0, 40);
++      };
+       upload.addEventListener("change", guard(async () => {
+         const file = upload.files[0]; if (!file) return;
++        upload.value = "";
++        const bytes = new Uint8Array(await file.slice(0, 4).arrayBuffer());
++        const zipMagic = bytes[0] === 0x50 && bytes[1] === 0x4b && [0x03, 0x05, 0x07].includes(bytes[2]);
++        if (zipMagic || /\.zip$/i.test(file.name)) { await previewArchive(file); return; }
+         if (file.size > 1e6) throw new Error("Skill files are limited to 1 MB.");
++        let text;
++        try { text = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer()); }
++        catch { throw new Error(`${file.name} is not a UTF-8 text file. Import… takes one SKILL.md; for a .zip, use `
++          + "Install…."); }
++        if (/[\u0000-\u0008\u000e-\u001f]/.test(text)) throw new Error(`${file.name} is not a text file. Import… takes `
++          + "one SKILL.md; for a .zip, use Install….");
+         edit(null);
+-        content.input.value = await file.text();
+-        name.value = (about(content.input.value) && (content.input.value.match(/^name:\s*(.+)$/m) || [])[1]?.trim())
+-          || file.name.replace(/\.md$/i, "").replace(/^SKILL$/i, "");
+-        upload.value = "";
++        content.input.value = text;
++        // the name in the front matter, else one made from the file name, never with an extension
++        const named = (text.match(/^---\r?\n([\s\S]*?)\r?\n---/) || [])[1]?.match(/^name:\s*["']?([^"'\r\n]+?)["']?\s*$/m);
++        name.value = named ? named[1].trim() : slugOf(file.name);
+       }));
        const rows = data.items.map((skill) => card(skill.name, about(skill.text) || short(skill.path),
          button(tr("Edit", "编辑"), () => edit(skill)),
          button(tr("Remove…", "移除…"), async () => {
@@ -3654,16 +3703,8 @@ index e807de1..bf2614d 100644
 +      };
 +      zip.addEventListener("change", guard(async () => {
 +        const file = zip.files[0]; if (!file) return;
-+        if (file.size > 40e6) throw new Error("Archives are limited to 40 MB.");
-+        found.replaceChildren(text("Reading…"));
-+        const data64 = await new Promise((resolve, reject) => {
-+          const reader = new FileReader();
-+          reader.onload = () => resolve(String(reader.result).split(",", 2)[1] || "");
-+          reader.onerror = () => reject(new Error("The file could not be read."));
-+          reader.readAsDataURL(file);
-+        });
 +        zip.value = "";
-+        showPreview(await post("skill-preview", { zip_base64: data64, filename: file.name }));
++        await previewArchive(file);
 +      }));
 +      installer.append(el("h3", "", "Install skills"), row(source, button("Read", async () => {
 +        found.replaceChildren(text("Reading…"));
@@ -3673,16 +3714,20 @@ index e807de1..bf2614d 100644
        const nameRow = card(tr("Name", "名称"), tr("Letters, digits and dashes", "字母、数字和连字符"), name);
        sheet.append(el("h3", "", tr("Write a skill", "编写技能")), nameRow, content.wrap,
          actions(tr("Review a skill before you save it: conversations follow it.", "保存前请检查：会话会照做。"),
-@@ -2516,7 +2771,9 @@
+@@ -2516,9 +2796,11 @@
              await open("skills"); toast("Skill saved");
            }, "ink")));
        body.replaceChildren(heading(tr("Your skills", "你的技能"),
 +        button(tr("Install…", "安装…"), () => { installer.hidden = false; source.focus(); }),
          button(tr("Import…", "导入…"), () => upload.click()), button(tr("New skill", "新建技能"), () => edit(null))),
+-      ...rows, ...(rows.length ? [] : [el("div", "card empty", tr("No skills yet. Write one, or import a SKILL.md.",
+-        "还没有技能。新建一个，或导入 SKILL.md。"))]), upload, sheet);
 +      installer,
-       ...rows, ...(rows.length ? [] : [el("div", "card empty", tr("No skills yet. Write one, or import a SKILL.md.",
-         "还没有技能。新建一个，或导入 SKILL.md。"))]), upload, sheet);
++      ...rows, ...(rows.length ? [] : [el("div", "card empty", tr("No skills yet. Write one, import a SKILL.md, or use Install… for a .zip or a GitHub repository.",
++        "还没有技能。新建一个，导入 SKILL.md，或用“安装…”安装 .zip 或 GitHub 仓库中的技能。"))]), upload, sheet);
      },
+     async appearance(body) {
+       body.replaceChildren();
 diff --git a/src/freehand/workbench.py b/src/freehand/workbench.py
 index 3cdcaa6..c32115f 100644
 --- a/src/freehand/workbench.py
@@ -4267,10 +4312,10 @@ index 711bd64..9e7d2f3 100644
          cli.main(["--version"])
 diff --git a/tests/test_windows_extras.py b/tests/test_windows_extras.py
 new file mode 100644
-index 0000000..fbe03f7
+index 0000000..eea0f97
 --- /dev/null
 +++ b/tests/test_windows_extras.py
-@@ -0,0 +1,562 @@
+@@ -0,0 +1,603 @@
 +"""The unofficial Windows port's settings additions: Settings -> GitHub, the MCP installer (MCP Registry or GitHub
 +repository), the skill installer, the secret store, the model picker's duplicate groups and the dropdown colours.
 +
@@ -4833,6 +4878,47 @@ index 0000000..fbe03f7
 +    assert 'label: "About Freehand"' in help_menu[:help_menu.index("] },")]
 +    win = (ROOT / "desktop" / "electron-builder.win.js").read_text(encoding="utf-8")
 +    assert '"windows/about.js"' in win and "THIRD_PARTY_NOTICES.txt" in win
++
++
++# ---- Settings -> Skills: Import… and a .zip (win.3) --------------------------------------------------------------- #
++def _skills_panel_source() -> str:
++    js = (ROOT / "src" / "freehand" / "web" / "workbench.js").read_text(encoding="utf-8")
++    start = js.index("const upload = el(\"input\"); upload.type = \"file\";")
++    return js[start:js.index("const rows = data.items.map", start)]
++
++
++def test_import_sends_a_zip_to_the_installer_and_never_names_a_skill_after_an_extension():
++    panel = _skills_panel_source()
++    assert 'upload.accept = ".md,text/markdown"' in panel                  # the picker offers Markdown
++    # a .zip, by name or by its "PK" start, is previewed by the installer
++    assert 'const zipMagic = bytes[0] === 0x50 && bytes[1] === 0x4b' in panel
++    assert 'if (zipMagic || /\\.zip$/i.test(file.name)) { await previewArchive(file); return; }' in panel
++    # anything else that is not UTF-8 text is refused before the editor opens
++    assert 'new TextDecoder("utf-8", { fatal: true })' in panel
++    assert panel.index("is not a UTF-8 text file") < panel.index("edit(null);")
++    # the name: the front matter's, else a slug of the file name without extensions
++    assert "name.value = named ? named[1].trim() : slugOf(file.name);" in panel
++    assert 'file.name.replace(/\\.md$/i, "")' not in panel
++
++
++def test_the_skills_empty_state_mentions_install():
++    js = (ROOT / "src" / "freehand" / "web" / "workbench.js").read_text(encoding="utf-8")
++    assert "No skills yet. Write one, import a SKILL.md, or use Install… for a .zip or a GitHub repository." in js
++
++
++def test_the_skill_name_slug_drops_extensions_and_lowercases():
++    import json
++    import shutil
++    import subprocess
++    node = shutil.which("node")
++    if not node:
++        pytest.skip("node")
++    panel = _skills_panel_source()
++    fn = panel[panel.index("const slugOf = "):panel.index("upload.addEventListener")]
++    script = fn + "\nconsole.log(JSON.stringify(['android-kotlin-skill.zip', 'Release Notes.MD', 'My Skill_v2.md',"
++    script += " 'SKILL.md', '__x.tar.zip', 'Ünïcode skill.md'].map(slugOf)));"
++    out = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout
++    assert json.loads(out) == ["android-kotlin-skill", "release-notes", "my-skill_v2", "", "x-tar", "n-code-skill"]
 diff --git a/tests/test_windows_no_console.py b/tests/test_windows_no_console.py
 new file mode 100644
 index 0000000..eb2d1bf
