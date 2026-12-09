@@ -1,0 +1,283 @@
+# Freehand: overview and manual
+
+This manual has four parts: what Freehand is, what the unofficial Windows build adds, a few recommended workflows, and short troubleshooting notes. It describes upstream FreeHand v0.1.3 and the unofficial Windows build 0.1.3-win.4.
+
+## Contents
+
+1. [What Freehand is](#1-what-freehand-is)
+2. [The unofficial Windows build](#2-the-unofficial-windows-build-saharbenfreehand-windows)
+3. [Recommended workflows](#3-recommended-workflows)
+4. [Troubleshooting](#4-troubleshooting)
+
+---
+
+## 1. What Freehand is
+
+Freehand is an agent harness from Microsoft Research. It gives a frontier model a short description of its environment (about 200 words), one tool (`bash`), and control over its own context. You ask for something, and the model decides how to do it: which files to read, which commands to run, and what to keep in its memory.
+
+You can use it in three ways, and they share the same sessions and settings:
+
+- **Desktop app:** a window with the conversation beside panels for **Files**, **Changes**, **Git** and **Preview**, plus a terminal drawer.
+- **Browser interface:** run `freehand web` to open the same interface in a browser on `127.0.0.1`.
+- **Terminal interface:** run `freehand` in a project folder. `freehand -p "task"` runs one task without interaction.
+
+### How a conversation works
+
+```mermaid
+flowchart TD
+    U["You: a request in the conversation"] --> C["Freehand adds context: folder, OS,<br/>AGENTS.md, skill list, MCP server names"]
+    C --> M["Model"]
+    M -- "runs a bash command" --> B["Shell: files, git, tests, builds"]
+    B -- "freehand mcp call" --> X["MCP servers"]
+    B -- "reads SKILL.md" --> S["Skills"]
+    X --> B
+    S --> B
+    B -- "output" --> M
+    M -- "reply" --> R["Result: answer, changed files, diff"]
+    R --> U
+```
+
+- **Folders and projects.** The sidebar lists **Projects**, the folders you have worked in, each with its sessions. **Conversations** holds sessions without a project, which work in a folder Freehand makes under `~/.freehand/workspaces/`. The first time you work in a folder, Freehand asks *"Do you trust the files in this folder?"*. The answer only decides whether that folder's `AGENTS.md` and project skills are given to the model.
+- **Models and services.** You can sign in with a ChatGPT plan or use an API key. Services include OpenAI, Anthropic, GitHub Copilot (experimental), Amazon Bedrock, Azure, Google Vertex AI, OpenAI-compatible endpoints and gateways. `/model` or the model chip beside the send button switches the model. Settings → **Models** manages saved connections.
+- **Tools.** The model has one tool, `bash`, and builds what it needs from it. It reaches MCP servers with `freehand mcp tools` and `freehand mcp call`.
+- **Skills.** A skill is a folder with a `SKILL.md`. The model sees each skill's name, description and path, and reads the file when a task matches. Typing `/NAME` asks the model to use that skill.
+- **AGENTS.md.** Your own `~/.freehand/AGENTS.md`, and the `AGENTS.md` files of a trusted folder, are added to the first message.
+- **No approval prompt.** Freehand has no sandbox, and nothing asks you before a command runs. Commands run with your account's rights. Keep a boundary around Freehand, for example a container or VM for code you don't trust. A `pre_bash` hook in `config.json` can refuse commands, and undo can put files back.
+
+### Main capabilities
+
+- Streaming replies, interrupting with **Esc**, and sending a message while the model works. That message goes to its next step, or steers the reply being written with GPT-6 models at OpenAI.
+- Undo and rewind. Before each of your messages the files are snapshotted, and **Undo these** or `/undo` restores them.
+- A diff of what changed since your last message, with **Comment / feedback** on a file. The comment goes into your draft, not straight to the model.
+- Git in the app: status, diffs, stage, commit, branches, fetch, pull, push, and pull requests through `gh`.
+- Worktrees, an integrated terminal, and previews of files and local sites.
+- Sessions: search, rename, pin, archive, export as a web page, and a trash you can restore from.
+
+### Settings sections
+
+| Section | What it's for |
+|---|---|
+| General | How conversations behave, the editor files open in, notifications, and (Windows build) minimize to tray on close |
+| Appearance | Theme, type, density, language (English, 简体中文, and in the Windows build עברית) |
+| Shortcuts | Change the keys for common actions |
+| Models | The default model and connections, and signing in |
+| Context | Optional automatic summarising of long conversations (off by default) |
+| MCP servers | Add, check and remove MCP servers |
+| Skills | Your skills: install, import, write, edit, remove |
+| GitHub | Windows build: gh, Git for Windows, GitHub sign-in, GitHub's MCP server |
+| Usage | Estimated cost from token use |
+| Workspaces | Folders Freehand made for conversations without a project |
+| Trash | Deleted conversations |
+| About | Version and service health |
+| Freehand Manual | Windows build: opens this manual in its own window |
+
+### Keys and slash commands
+
+| Key (desktop app / browser) | Action |
+|---|---|
+| `Ctrl+N` | New session |
+| `Ctrl+O` (desktop app) | Open folder |
+| `Ctrl+K` | Go anywhere / search sessions |
+| `Ctrl+B` | Show or hide the sidebar |
+| `Ctrl+,` | Settings |
+| `Ctrl+F`, `Ctrl+G` | Find in the conversation, next match |
+| `Alt+1` … `Alt+3` (desktop app) | Files, Git, Terminal panels |
+| `Enter` / `Shift+Enter` / `Ctrl+Enter` | Send / new line / queue a follow-up |
+| `Esc` | Stop the model |
+
+| Slash command | Action |
+|---|---|
+| `/new`, `/resume`, `/rename` | Start, resume or name a session |
+| `/model`, `/effort` | Switch model or reasoning effort |
+| `/diff`, `/undo` | See changes, put files back |
+| `/mcp`, `/skills` | Open the MCP servers or Skills settings |
+| `/login`, `/settings`, `/help` | Sign in, open settings, list commands |
+| `/NAME` | Ask the model to use the skill named NAME |
+
+The terminal interface has more keys and commands, such as `/init`, `/review` and `/export`. They are listed by `?` and `/help`.
+
+---
+
+## 2. The unofficial Windows build (saharben/freehand-windows)
+
+> **Unofficial community build. Not affiliated with, sponsored or endorsed by Microsoft. FreeHand is Microsoft's project.**
+
+Upstream FreeHand supports macOS and Linux. [saharben/freehand-windows](https://github.com/saharben/freehand-windows) builds a native Windows x64 installer from an upstream release tag plus a Windows port patch. It needs no WSL. Report problems in that repository, not to the FreeHand project.
+
+### Install
+
+1. **Install Git for Windows**, which is required. Freehand runs the model's commands with its `bash.exe`: `winget install --id Git.Git -e`.
+2. **Download** `Freehand-Unofficial-Windows-<version>-x64-Setup.exe` and `SHA256SUMS.txt` from the [latest release](https://github.com/saharben/freehand-windows/releases/latest).
+3. **Check the download:** run `Get-FileHash .\Freehand-Unofficial-Windows-*.exe` in PowerShell and compare the hash with the line for that file in `SHA256SUMS.txt`.
+4. **Run the installer.** It isn't code-signed, so SmartScreen shows *"Windows protected your PC"*. Choose **More info**, then **Run anyway**. It installs per user, in a folder you can choose.
+5. **Start Freehand (Unofficial Windows)** from the Start menu and sign in.
+
+### How updates reach you
+
+```mermaid
+flowchart TD
+    W["Daily at 04:17 UTC:<br/>watch-upstream checks microsoft/FreeHand<br/>for a newer release"] --> N{"New upstream<br/>release?"}
+    N -- "no" --> W
+    N -- "yes" --> P["Clone the tag and apply<br/>the Windows port patch"]
+    P --> T["Windows CI: tests,<br/>PyInstaller, NSIS installer,<br/>installer smoke test"]
+    T --> OK{"Build and<br/>tests pass?"}
+    OK -- "no" --> I["Nothing is released.<br/>One tracking issue is opened<br/>or updated"]
+    OK -- "yes" --> RL["Publish the Windows release<br/>(upstream-win.n)<br/>installer, blockmap, latest.yml, SHA256SUMS"]
+    RL --> A["App checks 15 s after start<br/>and on Help → Check for Updates…"]
+    A --> Q{"Newer<br/>release?"}
+    Q -- "no" --> Z["Nothing shown<br/>(startup check)"]
+    Q -- "yes" --> D["Asks: Freehand X is available.<br/>Download / Later"]
+    D -- "Download" --> V["Download, check the SHA-512<br/>from latest.yml"]
+    V --> RS["Asks: Restart and install / Later.<br/>Waits while tasks or terminals run"]
+```
+
+The app only reads releases from saharben/freehand-windows, never Microsoft's release feeds.
+
+### Native port specifics
+
+- **Git Bash.** The model's commands, `!commands` and hooks run in Git for Windows' `bash.exe`. WSL's `bash.exe` is never used. Windows paths look like `/c/...` inside that shell.
+- **ConPTY.** The integrated terminal uses Windows' ConPTY through `pywinpty`.
+- **Hidden consoles.** Background processes (git, bash, hooks, MCP servers) start without a console, so no window flashes. Since win.2, the launcher the desktop app starts has no console at all.
+
+### Features added by the Windows build
+
+| Feature | Click path | What it does |
+|---|---|---|
+| GitHub | Settings → **GitHub** | **Tools:** shows whether gh and Git for Windows are installed, with versions, and offers **Install with winget…** after showing the command and asking you to confirm.<br/>**Account:** **Sign in with GitHub** runs `gh auth login --web --git-protocol https`. The one-time code is shown with **Copy code**, and github.com/login/device opens. When signed in, you get **Set up Git credentials** (`gh auth setup-git`) and **Sign out…**.<br/>**MCP:** the **Add GitHub MCP server** switch adds `https://api.githubcopilot.com/mcp/`. Its header is `Bearer ${gh:token}`, so Freehand asks gh for the token each time and never stores it. |
+| MCP installer | Settings → **MCP servers** → **Add from registry / repo** | Searches the official MCP Registry, or takes a GitHub repository URL. Supports npm (`npx`), PyPI (`uvx`), Docker images, and remote servers (streamable HTTP, SSE). Nothing runs before you confirm. |
+| Skill installer | Settings → **Skills** → **Install…** | Reads a GitHub repository, a `tree/<branch>/<path>` folder, or a `.zip`. It lists the skills it finds, checks their front matter, and installs each one whole into the skills folder after you choose **Install**. |
+| Import… | Settings → **Skills** → **Import…** | For a single `SKILL.md`. Since win.3, a `.zip` picked here opens the Install… preview. Other non-text files are refused with a message. The name comes from the front matter or is a slug of the file name. |
+| Minimize to tray on close | Settings → **General** | **On by default.** Closing the window hides it to a tray icon. Click the icon to bring it back. The icon's menu has **Show Freehand**, **Check for Updates…** and **Quit**. The first time, a notification says Freehand is still running in the tray. Quit, **File → Quit** and `Ctrl+Q` still quit. |
+| About | **Help → About Freehand** | The build's version, the upstream tag and commit, the unofficial notice, the repository link, and buttons for the licenses and notices. |
+| Updates | **Help → Check for Updates…** | Checks this repository's releases now. |
+| Freehand Manual | **Help → Freehand Manual** (`F1`), or Settings → **Freehand Manual** → **Open the manual** | Opens this manual in a window of its own. It works offline: the Markdown viewer and its Mermaid diagrams are bundled with the app, nothing is loaded from the internet. The Contents list on the left and the `#` links jump within the page, web links open in your default browser, and the colours follow the app's theme. |
+| Hebrew | Settings → **Appearance** → **Language** → **עברית** | Translates the interface text (sidebar, settings, panels, buttons, tooltips). Names such as Freehand, MCP, GitHub, Git, gh, `SKILL.md` and `AGENTS.md` stay in English. Right-to-left layout is not done yet; the composer box detects text direction as you type. The conversation itself and this manual stay in English. |
+
+```mermaid
+flowchart TD
+    S["Settings → MCP servers →<br/>Add from registry / repo"] --> Q["Search the MCP Registry,<br/>or paste a GitHub repo URL"]
+    Q --> C["Choose a server"]
+    C --> W["Pick how to run it:<br/>npx, uvx, docker, or remote"]
+    W --> F["Fill in settings; secrets go<br/>into password fields"]
+    F --> P{"Runtime installed?<br/>Node.js, uv, Docker"}
+    P -- "no" --> WI["Install with winget…<br/>(after confirmation)"]
+    WI --> RV
+    P -- "yes" --> RV["Review and add…: exact command,<br/>source, where secrets go"]
+    RV -- "cancel" --> S
+    RV -- "Add and test" --> ST["Secrets saved in Windows<br/>Credential Manager as Freehand/NAME"]
+    ST --> CF["Server written to config.json;<br/>it only names the secrets"]
+    CF --> TT["Test: list the server's tools"]
+```
+
+### Versions and release history
+
+A release is named `<upstream version>-win.<n>` and tagged `v<version>`. For example, `0.1.3-win.3` is the third Windows build of FreeHand v0.1.3.
+
+| Version | Date | Main changes |
+|---|---|---|
+| 0.1.3-win.1 | 9 Dec 2026 | First native Windows build of FreeHand v0.1.3, updating from this repository |
+| 0.1.3-win.2 | 9 Dec 2026 | Tray on close, About Freehand, Settings → GitHub, MCP installer, skill installer. Fixes: cmd window at start, duplicate model groups, unreadable dropdowns, skill removal |
+| 0.1.3-win.3 | 9 Dec 2026 | Import… sends a `.zip` to the skill installer and refuses binary files. CI drives the Skills page |
+| 0.1.3-win.4 | 9 Dec 2026 | **Help → Freehand Manual** (`F1`) and Settings → **Freehand Manual**: this manual in an offline viewer with diagrams. Hebrew (עברית) in Settings → Appearance → Language |
+
+### Where data and secrets live
+
+| Location | Contents |
+|---|---|
+| `%USERPROFILE%\.freehand\` (or `%FREEHAND_HOME%`) | Sessions, `config.json` (settings and MCP servers), `auth.json` (model sign-in and keys), `skills\`, `AGENTS.md`, snapshots |
+| Windows Credential Manager, `Freehand/<NAME>` | Secrets saved by the MCP installer. `config.json` only holds `${secret:NAME}` |
+| gh's own storage | The GitHub token. Freehand reads it with `gh auth token` when needed |
+| `%APPDATA%\Freehand (Unofficial Windows)\state.json` | Desktop preferences: window position, shortcuts, `minimizeToTray` |
+
+### Known limits
+
+- The model's shell is Git Bash, where paths look like `/c/...`.
+- Persistent MCP servers restart on every call.
+- You can't paste a clipboard image in the terminal interface, and the terminal theme can't detect the background colour.
+- The MCP installer runs the server's code, so add only servers you trust. Only stdio packages and remotes are supported, and a command guessed from a repository may need editing.
+- winget installs can ask for Windows permission, and Freehand may need a restart to see a newly installed tool.
+- Nothing is code-signed.
+- Hebrew has no right-to-left layout: the page is still laid out left to right. The menu bar (File, Edit, View, Help) and the dialogs of the desktop shell stay in English, as do the Windows-only installers' longer explanatory paragraphs.
+
+---
+
+## 3. Recommended workflows
+
+### 3.1 Work on a GitHub repository
+
+1. Sign in once: Settings → **GitHub** → **Sign in with GitHub**. Enter the code shown, then choose **Set up Git credentials**.
+2. Clone the repository in a terminal, for example `git clone https://github.com/<owner>/<repo>`.
+3. In the app, choose **File → Open Folder…** (`Ctrl+O`) and pick the clone. Answer the trust question.
+4. Start a **New conversation** in that project and describe the task. Look at the result in **Changes**.
+5. Use the **Git actions…** menu in the workspace overview to commit and push, or **Commit, push & PR** to open a pull request with `gh`.
+
+```mermaid
+flowchart LR
+    A["Settings → GitHub:<br/>sign in, set up Git credentials"] --> B["git clone"]
+    B --> C["File → Open Folder…"]
+    C --> D["New conversation:<br/>describe the task"]
+    D --> E["Review Changes"]
+    E --> F["Git actions…:<br/>Commit, push & PR"]
+```
+
+### 3.2 Add an MCP server from the registry
+
+1. Open Settings → **MCP servers** and scroll to **Add from registry / repo**.
+2. Type a name or paste a GitHub repository URL, then choose **Search** and **Choose** a result.
+3. Pick how to run it under **Run with**, and fill in the settings it lists.
+4. Choose **Review and add…**. Check the exact command and source, then **Add and test**.
+5. In a new conversation, ask the model to use the server. It lists the server's tools itself.
+
+### 3.3 Install and use a skill
+
+1. Open Settings → **Skills** → **Install…**.
+2. Choose **Choose a .zip…** and pick the skill's `.zip`, or paste a GitHub URL and choose **Read**.
+3. In the preview, tick the skills you want and choose **Install**. If you used **Import…** with a `.zip`, you get the same preview.
+4. In a conversation, type `/android-kotlin` to ask the model to use the skill. Or just describe an Android task, and the model reads the skill when it matches.
+5. To remove it later, use **Remove…** beside the skill. This deletes its whole folder after you confirm.
+
+```mermaid
+flowchart TD
+    A["Settings → Skills"] --> B{"Source"}
+    B -- "zip" --> C["Install… → Choose a .zip…"]
+    B -- "GitHub URL" --> D["Install… → paste URL → Read"]
+    C --> E["Preview: tick skills"]
+    D --> E
+    E --> F["Install"]
+    F --> G["Conversation: /android-kotlin<br/>or describe the task"]
+```
+
+### 3.4 Review and fix loop
+
+Freehand doesn't ask before running commands. You stay in control by reviewing the diff and undoing turns.
+
+1. Ask for a change, for example "Add tests for the parser".
+2. When the turn ends, open **Changes** (the chip in the header) to see what changed.
+3. On a file, choose **Comment / feedback** and describe what should be different. It goes into your draft. Add more comments, then send.
+4. If a turn went wrong, use **Undo these** or **Revert this file…**.
+5. Repeat until the diff looks right, then commit.
+
+### 3.5 Keep up to date
+
+1. The app checks for updates 15 seconds after it starts, or use **Help → Check for Updates…**.
+2. If a new release exists, choose **Download**.
+3. When the download is ready, choose **Restart and install**. It waits while tasks or terminals are running.
+4. Check the version in **Help → About Freehand**. What changed is in the release notes and in the table above.
+
+---
+
+## 4. Troubleshooting
+
+| Problem | What to try |
+|---|---|
+| SmartScreen warns about the installer | **More info** → **Run anyway**, after checking the SHA-256 |
+| "Git for Windows' bash.exe was not installed" | Install Git for Windows, or set `FREEHAND_BASH` to the full path of its `bash.exe` |
+| A new tool installed with winget isn't found | Restart Freehand so it picks up the new PATH |
+| An MCP server was added but didn't answer | Check its settings in the review step, and that Node.js, uv or Docker is installed. Remove it under Settings → **MCP servers** and add it again |
+| GitHub MCP server won't turn on | Sign in under Settings → **GitHub** first. If another server is named `github`, remove it |
+| The window disappeared when you closed it | It's in the tray (on by default). Click the tray icon, or turn off Settings → **General** → **Minimize to tray on close** |
+| The model changed files you didn't want | Use **Undo these**, **Revert this file…**, or rewind to before one of your messages |
+
+---
+
+*Unofficial build maintained by ADADP AI LTD; not affiliated with Microsoft.*

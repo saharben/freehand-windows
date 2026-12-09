@@ -83,6 +83,22 @@ try {
   Step "Applying the Windows port patch"
   Run "Applying the patch" { git -c core.autocrlf=false apply --verbose --whitespace=nowarn $Patch } (Join-Path $Logs "patch-apply.log")
 
+  # The in-app manual (Help -> Freehand Manual): the viewer's libraries and the manual itself live in this repository, not
+  # in the patch, so the patch stays small. They are checked against vendor\manual\SHA256SUMS and copied into the app.
+  Step "Adding the manual viewer's libraries and the manual"
+  $repoRoot = Split-Path -Parent $PSScriptRoot
+  $manualDir = Join-Path $src "desktop\windows\manual"
+  $vendorDir = Join-Path $manualDir "vendor"
+  New-Item -ItemType Directory -Force -Path $vendorDir | Out-Null
+  foreach ($line in Get-Content (Join-Path $repoRoot "vendor\manual\SHA256SUMS")) {
+    if ($line -notmatch '^([0-9a-f]{64})\s+\*?(\S+)$') { continue }
+    $file = Join-Path $repoRoot "vendor\manual\$($Matches[2])"
+    if ((Get-FileHash $file -Algorithm SHA256).Hash.ToLower() -ne $Matches[1]) { throw "vendor\manual\$($Matches[2]) does not match SHA256SUMS" }
+    Copy-Item $file $vendorDir -Force
+  }
+  Copy-Item (Join-Path $repoRoot "vendor\manual\LICENSES.txt") $vendorDir -Force
+  Copy-Item (Join-Path $repoRoot "docs\FREEHAND-MANUAL.md") (Join-Path $manualDir "FREEHAND-MANUAL.md") -Force
+
   $env:PYTHONUTF8 = "1"
   Step "Installing Python dependencies (uv, Python 3.12)"
   Run "uv sync" { uv sync --python 3.12 --extra dev } (Join-Path $Logs "uv-sync.log")
@@ -94,7 +110,7 @@ try {
   if (-not $SkipTests) {
     Step "Required tests: the Windows port and the updater"
     Run "Windows port tests" { uv run --no-sync pytest -q -rs -p no:cacheprovider tests/test_windows_port.py tests/test_windows_no_console.py tests/test_windows_extras.py } (Join-Path $Logs "tests-required.log")
-    Run "Updater tests" { node --test tests/desktop_updates_windows.js tests/desktop_updates.js tests/desktop_release_updates.js tests/desktop_about_windows.js tests/desktop_tray_windows.js } (Join-Path $Logs "tests-required.log")
+    Run "Updater tests" { node --test tests/desktop_updates_windows.js tests/desktop_updates.js tests/desktop_release_updates.js tests/desktop_about_windows.js tests/desktop_tray_windows.js tests/desktop_manual_windows.js tests/web_hebrew.js } (Join-Path $Logs "tests-required.log")
     if ($FullSuite) {
       Step "Upstream's whole suite (information only)"
       $ErrorActionPreference = "Continue"

@@ -2,6 +2,16 @@
 
 Changes in the unofficial Windows build. Upstream's own changes are in [FreeHand's changelog](https://github.com/microsoft/FreeHand/blob/main/CHANGELOG.md). Versions are `<upstream>-win.<n>` (see the README).
 
+## [0.1.3-win.4] - 2026-12-09
+
+### Added
+- **Help → Freehand Manual** (`F1`) and **Settings → Freehand Manual** (after About): the manual, [`docs/FREEHAND-MANUAL.md`](docs/FREEHAND-MANUAL.md), in a window of its own.
+  - Works offline: marked, DOMPurify and Mermaid are bundled (`vendor/manual/`, checked by the build against `SHA256SUMS`, licenses included). Nothing is loaded from the network.
+  - Sanitizes HTML, opens web links in the default browser, scrolls `#` links and the Contents list, draws tables, code and Mermaid diagrams, and follows the app's light or dark theme.
+  - The Markdown pipeline follows the viewer of `saharben/adadp-kanban-roadmap` (Copyright (c) 2026 ADADP AI LTD).
+- **Hebrew (עברית)** in Settings → Appearance → Language, through a table keyed by the English text (`i18n-he.js`), like the Chinese one. No right-to-left layout, and the desktop menu bar stays in English.
+- Tests: `tests/desktop_manual_windows.js` (menu item, Settings entry, links, offline viewer, and the manual drawn in Electron with all its diagrams) and `tests/web_hebrew.js` (coverage of the table, names kept in English, switching language). CI: the installer smoke test opens the manual through Settings.
+
 ## [0.1.3-win.3] - 2026-12-09
 
 ### Fixed

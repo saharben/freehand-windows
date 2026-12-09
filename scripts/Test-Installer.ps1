@@ -121,10 +121,15 @@ if (-not (MainWindow 60)) { throw "The app's window did not appear" }
 $fixture = Join-Path $PSScriptRoot "..\tests\fixtures\android-kotlin-skill.zip"
 & node (Join-Path $PSScriptRoot "smoke-skills-ui.js") $debugPort $fixture $fhHome
 $skillsUi = $LASTEXITCODE
+# the same running app: Settings -> Freehand Manual opens the manual viewer, which must have drawn its diagrams offline
+Write-Host "==> Help / Settings: the Freehand Manual viewer"
+& node (Join-Path $PSScriptRoot "smoke-manual-ui.js") $debugPort
+$manualUi = $LASTEXITCODE
 Get-Process -Name $name -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Get-Process -Name freehand -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 2
 if ($skillsUi -ne 0) { throw "The Settings -> Skills smoke test failed ($skillsUi)" }
+if ($manualUi -ne 0) { throw "The Freehand Manual smoke test failed ($manualUi)" }
 
 Write-Host "==> Silent uninstall"
 $uninstaller = Get-ChildItem $dir -Filter "Uninstall*.exe" | Select-Object -First 1

@@ -34,6 +34,16 @@ Shows:
 - this repository's link
 - buttons for the license and notices (`NOTICE-UNOFFICIAL.txt`) and the third-party notices (`THIRD_PARTY_NOTICES.txt`, `LICENSES.chromium.html`), all installed next to the app
 
+### Help → Freehand Manual (F1)
+- A short manual, in its own window: what Freehand is, what this build adds, and a few recommended workflows. It is [`docs/FREEHAND-MANUAL.md`](docs/FREEHAND-MANUAL.md), bundled with the app.
+- Also under **Settings → Freehand Manual → Open the manual** (the Freehand group, after About).
+- The viewer works offline. [marked](https://github.com/markedjs/marked), [DOMPurify](https://github.com/cure53/DOMPurify) and [Mermaid](https://github.com/mermaid-js/mermaid) are bundled from [`vendor/manual/`](vendor/manual) (checked against `SHA256SUMS` by the build, licenses installed next to the app as `THIRD_PARTY_MANUAL_VIEWER.txt`), and nothing is loaded from the internet. HTML in the Markdown is sanitized, web links open in your default browser, `#` links and the Contents list scroll inside the page, and it follows the app's light or dark theme.
+- The Markdown pipeline follows the viewer of `saharben/adadp-kanban-roadmap` (Copyright (c) 2026 ADADP AI LTD).
+
+### Settings → Appearance → Language → עברית (Hebrew)
+- Translates the interface text, using a table keyed by the English text (`src/freehand/web/i18n-he.js`, read by `i18n.js` the same way as the Chinese table). Names such as Freehand, MCP, GitHub, Git, gh, `SKILL.md`, `AGENTS.md`, Skills and model names stay in English.
+- **Not done:** right-to-left layout (the page is still laid out left to right, so lines that mix Hebrew and English can look odd), the desktop menu bar (File, Edit, View, Help; upstream does not localize it for any language), and the longer explanations of the GitHub, MCP and Skills installers. The conversation and the manual stay in English. The message box picks its text direction as you type.
+
 ### Settings → GitHub
 - **Tools:** whether the GitHub CLI (`gh`) and Git for Windows are installed, with their versions. When one is missing, **Install with winget…** shows the exact `winget install` command, asks you to confirm, then runs it hidden and shows its progress.
 - **Sign in:** **Sign in with GitHub** runs `gh auth login --web --git-protocol https`. The one-time code appears in Settings (with **Copy code**), and github.com/login/device opens in your browser. Once you're signed in, Settings shows the account and offers **Set up Git credentials** (`gh auth setup-git`) and **Sign out…**.

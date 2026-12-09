@@ -1,19 +1,23 @@
 diff --git a/.gitignore b/.gitignore
-index 459835c..48d9476 100644
+index 459835c..409481b 100644
 --- a/.gitignore
 +++ b/.gitignore
-@@ -16,4 +16,5 @@ node_modules/
+@@ -16,4 +16,9 @@ node_modules/
  
  # Self-contained desktop CLI build output
  /desktop/runtime/
 +/desktop/release-win/
  /desktop/.pyinstaller/
++
++# unofficial Windows build: copied in by the build script, not part of the patch
++/desktop/windows/manual/vendor/
++/desktop/windows/manual/FREEHAND-MANUAL.md
 diff --git a/desktop/electron-builder.win.js b/desktop/electron-builder.win.js
 new file mode 100644
-index 0000000..2332bcc
+index 0000000..18b1e69
 --- /dev/null
 +++ b/desktop/electron-builder.win.js
-@@ -0,0 +1,54 @@
+@@ -0,0 +1,56 @@
 +// UNOFFICIAL Windows x64 build of the desktop app: `npx electron-builder --config electron-builder.win.js --win`.
 +// Not a Microsoft build. A different appId and product name keep it apart from any future official Windows build.
 +// It updates from its own GitHub releases (saharben/freehand-windows), never from Microsoft's: updates.js reads
@@ -41,12 +45,14 @@ index 0000000..2332bcc
 +  publish: [{ provider: "github", owner: OWNER, repo: REPO, releaseType: "release" }],
 +  extraMetadata: { productName: NAME, freehandUnofficialWindows: true, freehandUpdateRepo: `${OWNER}/${REPO}`,
 +                   freehandUpstream: UPSTREAM, ...(VERSION ? { version: VERSION } : {}) },
-+  files: [...base.files.filter((name) => name !== "build/icon-mac.png"), "windows/about.js", "windows/tray.js"],
++  files: [...base.files.filter((name) => name !== "build/icon-mac.png"), "windows/about.js", "windows/tray.js", "windows/manual.js",
++    "windows/manual/**/*"],
 +  extraResources: [{ from: "runtime/freehand", to: "freehand", filter: ["**/*"] }],
 +  extraFiles: [
 +    { from: "../LICENSE", to: "LICENSE.txt" },
 +    { from: "windows/NOTICE-UNOFFICIAL.txt", to: "NOTICE-UNOFFICIAL.txt" },
 +    { from: "../THIRD_PARTY_NOTICES.md", to: "THIRD_PARTY_NOTICES.txt" },
++    { from: "windows/manual/vendor/LICENSES.txt", to: "THIRD_PARTY_MANUAL_VIEWER.txt" },    // marked, DOMPurify, Mermaid
 +  ],
 +  directories: { output: "release-win" },
 +  win: {
@@ -69,7 +75,7 @@ index 0000000..2332bcc
 +  },
 +};
 diff --git a/desktop/main.js b/desktop/main.js
-index be5b3ff..19daaad 100644
+index be5b3ff..e183bed 100644
 --- a/desktop/main.js
 +++ b/desktop/main.js
 @@ -19,7 +19,10 @@ const SMOKE = process.env.FREEHAND_DESKTOP_SMOKE === "1";   // load the page, re
@@ -118,7 +124,14 @@ index be5b3ff..19daaad 100644
      const timer = setTimeout(() => { run.kill();
        reject(new Error("Local service startup timed out (45 seconds).")); }, 45000);
      run.on("error", (error) => { clearTimeout(timer); reject(error); });
-@@ -203,6 +210,10 @@ function buildMenu() {
+@@ -198,11 +205,17 @@ function buildMenu() {
+                                { type: "separator" }, { role: "togglefullscreen" }] },
+     { role: "windowMenu" },
+     { label: "Help", submenu: [
++      // the unofficial Windows build's offline manual (desktop/windows/manual.js)
++      ...(WINDOWS ? [{ label: "Freehand Manual", accelerator: "F1", click: () => openManual() }, { type: "separator" }] : []),
+       { label: "Service Health & Recovery", click: () => tell("workbench", "health") },
+       { label: "Check for Updates…", click: async () => {
          const result = await checkUpdates();
          dialog.showMessageBox(win, { type: "info", message: result.message });
        } },
@@ -129,7 +142,7 @@ index be5b3ff..19daaad 100644
      ] },
    ]));
  }
-@@ -226,6 +237,7 @@ function createWindow(url) {
+@@ -226,6 +239,7 @@ function createWindow(url) {
        path.join(__dirname, "..", "src", "freehand", "web"), () => allowedOrigin);
    }
    win.on("close", () => { if (!SMOKE && !win.isFullScreen()) remember({ bounds: win.getNormalBounds() }); });
@@ -137,7 +150,7 @@ index be5b3ff..19daaad 100644
    win.on("focus", () => {
      notices.clear();
      unseenTurns = 0;
-@@ -326,12 +338,27 @@ if (SMOKE) app.setPath("userData", fs.mkdtempSync(path.join(os.tmpdir(), "freeha
+@@ -326,12 +340,27 @@ if (SMOKE) app.setPath("userData", fs.mkdtempSync(path.join(os.tmpdir(), "freeha
  if (!app.requestSingleInstanceLock()) {
    app.quit();
  } else {
@@ -166,10 +179,20 @@ index be5b3ff..19daaad 100644
      await launchWithRecovery();
    });
  }
-@@ -473,6 +500,13 @@ async function checkUpdates() {
+@@ -473,6 +502,23 @@ async function checkUpdates() {
    }
    return installedUpdates();
  }
++// Help -> Freehand Manual and Settings -> Freehand Manual (the Windows build only): the viewer window of its own
++let manual = null;
++function openManual() {
++  if (!manual) {
++    manual = require("./windows/manual").createManual({ BrowserWindow, ipcMain, shell, nativeTheme, icon: ICON,
++      pageTheme: async () => { try { return await win.webContents.executeJavaScript("document.documentElement.dataset.theme || ''"); } catch { return ""; } } });
++  }
++  return manual.open().then(() => true);
++}
++ipcMain.handle("open-manual", (event) => { assertTrusted(event); if (!WINDOWS) throw new Error("Not available"); return openManual(); });
 +// Settings -> General: Minimize to tray on close (the Windows build only)
 +ipcMain.handle("tray-on-close", (event) => { assertTrusted(event); return tray ? tray.enabled() : null; });
 +ipcMain.handle("set-tray-on-close", (event, on) => {
@@ -181,16 +204,18 @@ index be5b3ff..19daaad 100644
    if (!trusted(event)) throw new Error("Untrusted window");
    return checkUpdates();
 diff --git a/desktop/preload.js b/desktop/preload.js
-index 3da6e55..a1d2710 100644
+index 3da6e55..6f57159 100644
 --- a/desktop/preload.js
 +++ b/desktop/preload.js
-@@ -10,6 +10,9 @@ contextBridge.exposeInMainWorld("freehandDesktop", {
+@@ -10,6 +10,11 @@ contextBridge.exposeInMainWorld("freehandDesktop", {
    saveAs: (name) => ipcRenderer.invoke("save-as", String(name)),
    restartService: () => ipcRenderer.invoke("restart-service"),
    checkUpdates: () => ipcRenderer.invoke("check-updates"),
 +  // the Windows build: Settings -> General -> Minimize to tray on close (null where there is no tray)
 +  trayOnClose: () => ipcRenderer.invoke("tray-on-close"),
 +  setTrayOnClose: (on) => ipcRenderer.invoke("set-tray-on-close", Boolean(on)),
++  // the Windows build: Settings -> Freehand Manual opens the offline manual viewer
++  openManual: process.platform === "win32" ? () => ipcRenderer.invoke("open-manual") : undefined,
    saveUIState: (changes) => ipcRenderer.invoke("save-ui-state", changes),
    ackUIState: (changes) => ipcRenderer.invoke("ack-ui-state", changes),
    lastFolder: () => ipcRenderer.invoke("last-folder"),
@@ -294,10 +319,10 @@ index 9f04e36..267b145 100644
 +  REPO, RELEASES, API, windowsBuild };
 diff --git a/desktop/windows/NOTICE-UNOFFICIAL.txt b/desktop/windows/NOTICE-UNOFFICIAL.txt
 new file mode 100644
-index 0000000..ca32f96
+index 0000000..e79e0f0
 --- /dev/null
 +++ b/desktop/windows/NOTICE-UNOFFICIAL.txt
-@@ -0,0 +1,25 @@
+@@ -0,0 +1,28 @@
 +Freehand (Unofficial Windows) - NOTICE
 +
 +Unofficial community build. Not affiliated with, sponsored or endorsed by Microsoft.
@@ -322,7 +347,10 @@ index 0000000..ca32f96
 +  run. Updates are checked against the SHA-512 published with each release.
 +
 +Third-party components bundled with the app (Electron, Python, and Python packages such
-+as pywinpty) keep their own licenses.
++as pywinpty) keep their own licenses. The manual viewer (Help -> Freehand Manual) bundles
++marked, DOMPurify and Mermaid; their licenses are in THIRD_PARTY_MANUAL_VIEWER.txt. Its
++Markdown pipeline follows the viewer of saharben/adadp-kanban-roadmap, Copyright (c) 2026
++ADADP AI LTD.
 diff --git a/desktop/windows/about.js b/desktop/windows/about.js
 new file mode 100644
 index 0000000..2731d30
@@ -393,6 +421,312 @@ index 0000000..2731d30
 +}
 +
 +module.exports = { aboutInfo, noticeFiles, showAbout, upstreamOf, DISCLAIMER };
+diff --git a/desktop/windows/manual.js b/desktop/windows/manual.js
+new file mode 100644
+index 0000000..3d93424
+--- /dev/null
++++ b/desktop/windows/manual.js
+@@ -0,0 +1,76 @@
++// Help -> Freehand Manual (F1) and Settings -> Freehand Manual, in the unofficial Windows build only
++// (desktop/electron-builder.win.js ships this file and windows/manual/). The manual is a Markdown file shown in a window
++// of its own by a viewer that works offline: marked, DOMPurify and Mermaid are bundled, and nothing is fetched.
++"use strict";
++const fs = require("node:fs");
++const path = require("node:path");
++
++const MANUAL_DIR = path.join(__dirname, "manual");
++const MANUAL_FILE = path.join(MANUAL_DIR, "FREEHAND-MANUAL.md");
++
++// Only web pages and mail links leave the viewer, and they open in the default browser, never in the viewer.
++function externalUrl(value) {
++  try {
++    const url = new URL(String(value));
++    return ["http:", "https:", "mailto:"].includes(url.protocol) ? url.href : null;
++  } catch { return null; }
++}
++
++// What the viewer is told: the Markdown, and the theme to use. The app's own page says "light" or "dark" when the person
++// picked one; otherwise ("system") the operating system decides.
++function manualPayload(readFile, theme, systemDark) {
++  let markdown;
++  try { markdown = readFile(MANUAL_FILE, "utf8"); } catch (error) { markdown = null; }
++  const mode = theme === "light" || theme === "dark" ? theme : (systemDark ? "dark" : "light");
++  return { markdown, theme: mode, followSystem: !(theme === "light" || theme === "dark") };
++}
++
++// Creates the handlers once; open() shows the manual, or brings the open one to the front.
++function createManual({ BrowserWindow, ipcMain, shell, nativeTheme, getParent, pageTheme, icon }) {
++  let window = null;
++  ipcMain.handle("manual-load", async (event) => {
++    if (!window || event.sender !== window.webContents) throw new Error("Untrusted window");
++    const theme = await pageTheme();
++    return manualPayload(fs.readFileSync, theme, Boolean(nativeTheme?.shouldUseDarkColors));
++  });
++  ipcMain.handle("manual-open-external", (event, value) => {
++    if (!window || event.sender !== window.webContents) throw new Error("Untrusted window");
++    const url = externalUrl(value);
++    if (!url) return false;
++    shell.openExternal(url);
++    return true;
++  });
++  return {
++    async open() {
++      if (window && !window.isDestroyed()) {
++        if (window.isMinimized()) window.restore();
++        window.show();
++        window.focus();
++        return window;
++      }
++      const dark = nativeTheme?.shouldUseDarkColors;
++      window = new BrowserWindow({
++        width: 1040, height: 780, minWidth: 520, minHeight: 420, title: "Freehand Manual", icon,
++        autoHideMenuBar: true, backgroundColor: dark ? "#0f0f11" : "#ffffff",
++        webPreferences: { preload: path.join(MANUAL_DIR, "preload.js"), contextIsolation: true, sandbox: true,
++          nodeIntegration: false, spellcheck: false },
++      });
++      window.setMenuBarVisibility(false);
++      const here = window.webContents;
++      // links never navigate the viewer or open windows of their own: a web link goes to the default browser
++      here.setWindowOpenHandler(({ url }) => { const out = externalUrl(url); if (out) shell.openExternal(out); return { action: "deny" }; });
++      here.on("will-navigate", (event, url) => {
++        if (url === here.getURL() || /^file:/.test(url) && url.split("#")[0] === here.getURL().split("#")[0]) return;
++        event.preventDefault();
++        const out = externalUrl(url);
++        if (out) shell.openExternal(out);
++      });
++      window.on("closed", () => { window = null; });
++      await window.loadFile(path.join(MANUAL_DIR, "viewer.html"));
++      return window;
++    },
++    window: () => window,
++  };
++}
++
++module.exports = { createManual, externalUrl, manualPayload, MANUAL_FILE, MANUAL_DIR };
+diff --git a/desktop/windows/manual/preload.js b/desktop/windows/manual/preload.js
+new file mode 100644
+index 0000000..f80b697
+--- /dev/null
++++ b/desktop/windows/manual/preload.js
+@@ -0,0 +1,7 @@
++// The viewer's only way out: ask for the manual and open a web link in the default browser.
++"use strict";
++const { contextBridge, ipcRenderer } = require("electron");
++contextBridge.exposeInMainWorld("freehandManual", {
++  load: () => ipcRenderer.invoke("manual-load"),
++  openExternal: (url) => ipcRenderer.invoke("manual-open-external", String(url)),
++});
+diff --git a/desktop/windows/manual/viewer-lib.js b/desktop/windows/manual/viewer-lib.js
+new file mode 100644
+index 0000000..c36fa1e
+--- /dev/null
++++ b/desktop/windows/manual/viewer-lib.js
+@@ -0,0 +1,28 @@
++// Small pure helpers of the manual viewer, also loaded by the Node tests.
++"use strict";
++(function (root, factory) {
++  if (typeof module === "object" && module.exports) module.exports = factory();
++  else root.manualLib = factory();
++})(typeof self !== "undefined" ? self : this, function () {
++  // GitHub's heading ids, so the Contents list's own links (#1-what-freehand-is) work: lower case, punctuation
++  // dropped, spaces to hyphens, a repeated heading gets -1, -2.
++  function slug(text) {
++    return String(text).trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, "").replace(/\s/g, "-");
++  }
++  function slugger() {
++    const seen = new Map();
++    return (text) => {
++      const base = slug(text) || "section";
++      const n = seen.get(base) || 0;
++      seen.set(base, n + 1);
++      return n ? `${base}-${n}` : base;
++    };
++  }
++  // How a link inside the document is handled: "anchor" (scroll there), "external" (default browser), or "none".
++  function linkKind(href) {
++    if (typeof href !== "string" || !href) return "none";
++    if (href[0] === "#") return "anchor";
++    return /^(https?:|mailto:)/i.test(href) ? "external" : "none";
++  }
++  return { slug, slugger, linkKind };
++});
+diff --git a/desktop/windows/manual/viewer.css b/desktop/windows/manual/viewer.css
+new file mode 100644
+index 0000000..2f005f5
+--- /dev/null
++++ b/desktop/windows/manual/viewer.css
+@@ -0,0 +1,33 @@
++:root { color-scheme: light; --bg: #ffffff; --fg: #1d1d22; --muted: #5d5d68; --line: #dcdce3; --soft: #f4f4f8;
++  --link: #0b5cd5; --code-bg: #f1f1f6; --toc-bg: #fafafc; }
++:root[data-theme="dark"] { color-scheme: dark; --bg: #0f0f11; --fg: #e8e8ee; --muted: #a0a0ad; --line: #2c2c34;
++  --soft: #18181c; --link: #7db2ff; --code-bg: #1c1c22; --toc-bg: #131316; }
++* { box-sizing: border-box; }
++html, body { height: 100%; margin: 0; }
++body { display: flex; background: var(--bg); color: var(--fg); font: 15px/1.6 "Segoe UI", system-ui, sans-serif; }
++#toc { width: 270px; flex: none; overflow-y: auto; padding: 18px 12px; border-right: 1px solid var(--line); background: var(--toc-bg); }
++.toc-title { font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 8px 8px; }
++#toc a { display: block; padding: 4px 8px; border-radius: 6px; color: var(--fg); text-decoration: none; font-size: 13.5px; line-height: 1.35; }
++#toc a.sub { padding-left: 20px; color: var(--muted); }
++#toc a:hover { background: var(--soft); }
++main { flex: 1; min-width: 0; overflow-y: auto; padding: 28px 44px 80px; outline: none; }
++main > * { max-width: 860px; margin-left: auto; margin-right: auto; }
++h1, h2, h3, h4 { line-height: 1.25; scroll-margin-top: 12px; }
++h1 { font-size: 28px; margin: 0 auto 12px; }
++h2 { font-size: 22px; margin-top: 36px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
++h3 { font-size: 17px; margin-top: 26px; }
++a { color: var(--link); }
++p, ul, ol, blockquote, pre, .table-wrap, .mermaid { margin-top: 0; margin-bottom: 14px; }
++blockquote { border-left: 3px solid var(--line); margin-left: auto; padding: 2px 14px; color: var(--muted); background: var(--soft); }
++code { font: 13px/1.5 Consolas, "Cascadia Mono", monospace; background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
++pre { background: var(--code-bg); padding: 12px 14px; border-radius: 8px; overflow-x: auto; }
++pre code { padding: 0; background: none; }
++.table-wrap { overflow-x: auto; }
++table { border-collapse: collapse; width: 100%; font-size: 14px; }
++th, td { border: 1px solid var(--line); padding: 6px 10px; text-align: left; vertical-align: top; }
++th { background: var(--soft); }
++hr { border: 0; border-top: 1px solid var(--line); margin: 28px auto; }
++.mermaid { text-align: center; overflow-x: auto; padding: 8px; background: var(--soft); border-radius: 8px; }
++.mermaid svg { max-width: 100%; height: auto; }
++.status, .diagram-error { color: var(--muted); }
++@media (max-width: 760px) { #toc { display: none; } main { padding: 20px; } }
+diff --git a/desktop/windows/manual/viewer.html b/desktop/windows/manual/viewer.html
+new file mode 100644
+index 0000000..721a449
+--- /dev/null
++++ b/desktop/windows/manual/viewer.html
+@@ -0,0 +1,19 @@
++<!doctype html>
++<html lang="en">
++<head>
++<meta charset="utf-8">
++<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data:; font-src data:">
++<meta name="viewport" content="width=device-width, initial-scale=1">
++<title>Freehand Manual</title>
++<link rel="stylesheet" href="viewer.css">
++</head>
++<body>
++<nav id="toc" aria-label="Contents"><div class="toc-title">Contents</div><div id="toc-list"></div></nav>
++<main id="doc" tabindex="-1"><p class="status">Loading the manual…</p></main>
++<script src="vendor/marked.umd.js"></script>
++<script src="vendor/purify.min.js"></script>
++<script src="vendor/mermaid.min.js"></script>
++<script src="viewer-lib.js"></script>
++<script src="viewer.js"></script>
++</body>
++</html>
+diff --git a/desktop/windows/manual/viewer.js b/desktop/windows/manual/viewer.js
+new file mode 100644
+index 0000000..31d8e5b
+--- /dev/null
++++ b/desktop/windows/manual/viewer.js
+@@ -0,0 +1,107 @@
++// The manual viewer: Markdown -> HTML -> sanitized HTML, then Mermaid diagrams, all from files bundled with the app.
++// The pipeline (marked, then DOMPurify, then Mermaid with securityLevel "strict", with each mermaid code block swapped for a
++// diagram node) follows the Markdown viewer in saharben/adadp-kanban-roadmap (public/app.js).
++// Copyright (c) 2026 ADADP AI LTD, MIT License. Nothing is loaded from the network: the three libraries are in ./vendor.
++"use strict";
++(() => {
++  const doc = document.getElementById("doc");
++  const tocList = document.getElementById("toc-list");
++  const lib = window.manualLib;
++  let payload = null;
++  let sources = [];                                  // the Mermaid text of each diagram, to draw it again after a theme change
++  let drawing = 0;
++
++  const dark = () => payload && (payload.followSystem ? matchMedia("(prefers-color-scheme: dark)").matches
++    : payload.theme === "dark");
++
++  function sanitize(html) {
++    // no scripts, no event handlers, no frames or forms: DOMPurify's default profile for HTML; links keep their href only
++    return DOMPurify.sanitize(html, { USE_PROFILES: { html: true }, FORBID_TAGS: ["style", "form", "input", "button"],
++      FORBID_ATTR: ["style"] });
++  }
++
++  async function drawDiagrams() {
++    const run = ++drawing;
++    mermaid.initialize({ startOnLoad: false, securityLevel: "strict", theme: dark() ? "dark" : "default",
++      fontFamily: "Segoe UI, system-ui, sans-serif" });
++    const nodes = [...doc.querySelectorAll("div.mermaid")];
++    nodes.forEach((node, i) => { node.removeAttribute("data-processed"); node.textContent = sources[i]; });
++    try { await mermaid.run({ nodes }); } catch (error) {
++      if (run !== drawing) return;
++      for (const node of nodes) if (!node.querySelector("svg")) {
++        node.className = "diagram-error";
++        node.textContent = "This diagram could not be drawn.";
++      }
++    }
++  }
++
++  function buildToc() {
++    tocList.replaceChildren();
++    for (const heading of doc.querySelectorAll("h2, h3")) {
++      const link = document.createElement("a");
++      link.href = "#" + heading.id;
++      link.textContent = heading.textContent;
++      link.className = heading.tagName === "H3" ? "sub" : "";
++      tocList.append(link);
++    }
++  }
++
++  async function render() {
++    const raw = payload.markdown;
++    if (raw === null) {
++      doc.innerHTML = '<p class="status">The manual file is missing from this installation. Reinstall Freehand, or read '
++        + 'docs/FREEHAND-MANUAL.md in the repository.</p>';
++      return;
++    }
++    marked.setOptions({ async: false, breaks: false, gfm: true });
++    doc.innerHTML = sanitize(marked.parse(raw.replace(/^[\u200B\u200C\u200D\u200E\u200F\uFEFF]/, "")));
++    const next = lib.slugger();
++    for (const heading of doc.querySelectorAll("h1, h2, h3, h4, h5, h6")) heading.id = next(heading.textContent);
++    sources = [];
++    for (const code of doc.querySelectorAll("pre > code.language-mermaid")) {
++      const diagram = document.createElement("div");
++      diagram.className = "mermaid";
++      sources.push(code.textContent);
++      code.closest("pre").replaceWith(diagram);
++    }
++    for (const table of doc.querySelectorAll("table")) {
++      const wrap = document.createElement("div");
++      wrap.className = "table-wrap";
++      table.replaceWith(wrap);
++      wrap.append(table);
++    }
++    buildToc();
++    await drawDiagrams();
++    document.title = doc.querySelector("h1")?.textContent || "Freehand Manual";
++  }
++
++  function applyTheme() {
++    document.documentElement.dataset.theme = dark() ? "dark" : "light";
++  }
++
++  // links: #anchors scroll inside the page, web links go to the default browser, anything else does nothing
++  document.addEventListener("click", (event) => {
++    const link = event.target.closest && event.target.closest("a[href]");
++    if (!link) return;
++    event.preventDefault();
++    const href = link.getAttribute("href");
++    const kind = lib.linkKind(href);
++    if (kind === "anchor") {
++      const id = decodeURIComponent(href.slice(1));
++      const target = id && document.getElementById(id);
++      if (target) { target.scrollIntoView({ block: "start" }); history.replaceState(null, "", "#" + encodeURIComponent(id)); }
++    } else if (kind === "external") window.freehandManual.openExternal(link.href);
++  });
++
++  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
++    if (payload && payload.followSystem) { applyTheme(); drawDiagrams(); }
++  });
++
++  window.freehandManual.load().then((value) => { payload = value; applyTheme(); return render(); }).catch((error) => {
++    doc.innerHTML = "";
++    const message = document.createElement("p");
++    message.className = "status";
++    message.textContent = "The manual could not be opened: " + error.message;
++    doc.append(message);
++  });
++})();
 diff --git a/desktop/windows/tray.js b/desktop/windows/tray.js
 new file mode 100644
 index 0000000..93ec327
@@ -3281,7 +3615,7 @@ index bf10539..ce53793 100644
  html, body { height: 100%; margin: 0; }
  body { background: var(--bg); color: var(--ink); font: 14px/1.55 var(--sans); -webkit-font-smoothing: antialiased; }
 diff --git a/src/freehand/web/app.js b/src/freehand/web/app.js
-index 51e7732..985a29a 100644
+index 51e7732..f4590f8 100644
 --- a/src/freehand/web/app.js
 +++ b/src/freehand/web/app.js
 @@ -4637,7 +4637,9 @@ function pickModelAndEffort() {
@@ -3295,15 +3629,18 @@ index 51e7732..985a29a 100644
        if (!others.length) return;                     // one connection: the panel is exactly as before
        mainName = (overview.items || []).find((item) => item.id === overview.active)?.name || "";
        groupOrder = others;
-@@ -5206,6 +5208,7 @@ const showContext = guard(async () => {
+@@ -5206,7 +5208,9 @@ const showContext = guard(async () => {
  // ---- settings -----------------------------------------------------------------------------------------------------
  const TABS = [["defaults", "General"], ["appearance", "Appearance"], ["shortcuts", "Shortcuts"],
                ["account", "Models"], ["context", "Context"], ["mcp", "MCP servers"], ["skills", "Skills"],
+-              ["usage", "Usage"], ["workspaces", "Workspaces"], ["trash", "Trash"], ["about", "About"]];
 +              ["github", "GitHub"],
-               ["usage", "Usage"], ["workspaces", "Workspaces"], ["trash", "Trash"], ["about", "About"]];
++              ["usage", "Usage"], ["workspaces", "Workspaces"], ["trash", "Trash"], ["about", "About"],
++              ["manual", "Freehand Manual"]];
  const SETTINGS_GROUPS = { mcp: "Tools", usage: "Data", about: "Freehand" };
  // what each page is for, under its title: one line, in the person's terms
-@@ -5217,13 +5220,14 @@ const SETTINGS_HEADS = {
+ const SETTINGS_HEADS = {
+@@ -5217,13 +5221,15 @@ const SETTINGS_HEADS = {
    context: ["Context", "What happens when a long conversation outgrows the model's context window."],
    mcp: ["MCP servers", "Tools from MCP servers. The model reaches them from bash with freehand mcp."],
    skills: ["Skills", "Instructions you keep for particular kinds of task, read by the model when one matches."],
@@ -3312,6 +3649,7 @@ index 51e7732..985a29a 100644
    workspaces: ["Workspaces", "Folders Freehand made so a conversation could work apart from your checkout."],
    trash: ["Trash", "Deleted conversations, with their history, until you delete them for good."],
    about: ["About", ""],
++  manual: ["Freehand Manual", "A short guide to Freehand and to this Windows build. It opens in its own window and works offline."],
  };
  // the pages the workbench draws (its panels), in the one settings window rather than in a second one of their own
 -const WORKBENCH_TABS = { context: "compaction", appearance: "appearance", shortcuts: "shortcuts",
@@ -3319,7 +3657,7 @@ index 51e7732..985a29a 100644
    usage: "usage", workspaces: "workspaces", trash: "trash" };
  
  // an option with a glyph shows only the glyph; its words stay in the button, for a screen reader and a tooltip
-@@ -5496,6 +5500,23 @@ async function openSettings(tab = null, adding = null) {
+@@ -5496,6 +5502,23 @@ async function openSettings(tab = null, adding = null) {
              else draw();
            }, "Notify when a reply is ready")));
          if (notifyNote) pane.append(el("p", "lede warn", notifyNote));
@@ -3343,7 +3681,7 @@ index 51e7732..985a29a 100644
          const limits = el("div", "settings-more");
          pane.append(limits);
          window.freehandWorkbench?.render("limits", limits);
-@@ -5574,6 +5595,12 @@ async function openSettings(tab = null, adding = null) {
+@@ -5574,6 +5597,12 @@ async function openSettings(tab = null, adding = null) {
            add();
          });
          pane.append(form);
@@ -3356,6 +3694,1246 @@ index 51e7732..985a29a 100644
        },
        skills() {
          // the person's own skills are listed (and edited) above, by the workbench; a project's come from its folder
+@@ -5592,6 +5621,13 @@ async function openSettings(tab = null, adding = null) {
+           + "start of every conversation" : `Not written yet. Write ${short(where)} and the model reads it at the `
+           + "start of every conversation.", copyPath));
+       },
++      // the unofficial Windows build: the manual opens in a window of its own (desktop/windows/manual.js)
++      manual() {
++        const open = el("button", "btn ink", "Open the manual");
++        open.type = "button";
++        open.addEventListener("click", () => desktop.openManual().catch((error) => toast(error.message)));
++        pane.append(card("Freehand Manual", "Also under Help (F1)", open));
++      },
+       about() {
+         const hero = el("div", "about-hero");
+         const mark = el("img");
+@@ -5650,6 +5686,7 @@ async function openSettings(tab = null, adding = null) {
+       }
+     };
+     for (const [id, label] of TABS) {
++      if (id === "manual" && !desktop?.openManual) continue;      // the unofficial Windows build's viewer only
+       if (SETTINGS_GROUPS[id]) nav.append(el("h3", "settings-group", SETTINGS_GROUPS[id]));
+       const button = el("button", "", label);
+       button.type = "button";
+diff --git a/src/freehand/web/i18n-he.js b/src/freehand/web/i18n-he.js
+new file mode 100644
+index 0000000..f28610b
+--- /dev/null
++++ b/src/freehand/web/i18n-he.js
+@@ -0,0 +1,1105 @@
++// Hebrew (עברית) for the web interface, added by the unofficial Windows build. UI chrome only, like the Chinese table in
++// i18n.js: messages, code, paths, terminal output and model/provider diagnostics are never translated. Keys are the English
++// text exactly as the page writes it; i18n.js looks them up when the language is "he". Product and technical names (Freehand,
++// MCP, GitHub, Git, gh, SKILL.md, AGENTS.md, model names, Skills) stay in English. The page is not laid out right to left.
++// "patterns" is keyed by the source of the matching regular expression in i18n.js; $1, $2 are its captures.
++window.freehandHebrew = {
++  table: {
++    "Saved connections": "חיבורים שמורים",
++    "Connection name": "שם החיבור",
++    "Service preset": "הגדרת שירות מוכנה",
++    "Context window": "חלון הקשר",
++    "Output token limit": "מגבלת טוקנים בפלט",
++    "Override model ID": "עקיפת מזהה המודל",
++    "Override reasoning_effort": "עקיפת reasoning_effort",
++    "Override context_window": "עקיפת context_window",
++    "Override max_output_tokens": "עקיפת max_output_tokens",
++    "Override request_extra": "עקיפת request_extra",
++    "Custom compatible service": "שירות מותאם תואם",
++    "ChatGPT sign-in": "התחברות ל-ChatGPT",
++    "Ollama (local)": "Ollama (מקומי)",
++    "LM Studio (local)": "LM Studio (מקומי)",
++    "Current connection": "החיבור הנוכחי",
++    "Gateway": "שער (Gateway)",
++    "Through your gateway": "דרך השער שלכם",
++    "Authentication": "אימות",
++    "Endpoint key": "מפתח נקודת הקצה",
++    "Available models": "מודלים זמינים",
++    "Collapse queued message": "כיווץ הודעה בתור",
++    "Waiting messages": "הודעות ממתינות",
++    "Queued for after this turn": "בתור לאחר התור הנוכחי",
++    "Waiting to be sent": "ממתינה לשליחה",
++    "This running service cannot queue a separate turn. Your message has not been sent. Wait for running tasks to finish, then restart the local service; reloading the window is not enough.": "השירות הפועל אינו יכול להעמיד תור נפרד. ההודעה שלכם לא נשלחה. המתינו לסיום המשימות הרצות ואז הפעילו מחדש את השירות המקומי; רענון החלון אינו מספיק.",
++    "Confirm Undo": "אישור ביטול",
++    "Confirm": "אישור",
++    "Revert file changes": "שחזור שינויים בקבצים",
++    "The conversation will go back to before this message.": "השיחה תחזור למצבה שלפני ההודעה הזו.",
++    "No file changes to revert.": "אין שינויים בקבצים לשחזור.",
++    "No saved file checkpoint for this message.": "אין נקודת בדיקה שמורה לקבצים עבור ההודעה הזו.",
++    "The file checkpoint is still being saved. Only the conversation will be undone.": "נקודת הבדיקה של הקבצים עדיין נשמרת. רק השיחה תבוטל.",
++    "File preview unavailable. Your selection has not changed.": "תצוגה מקדימה של הקבצים אינה זמינה. הבחירה שלכם לא השתנתה.",
++    "Files are checked again when you confirm.": "הקבצים ייבדקו שוב בעת האישור.",
++    "Some file changes may not be listed. Files are checked again when you confirm.": "ייתכן שחלק מהשינויים בקבצים אינם מופיעים ברשימה. הקבצים ייבדקו שוב בעת האישור.",
++    "The service returned an invalid file preview.": "השירות החזיר תצוגה מקדימה לא תקינה של הקבצים.",
++    "This running service cannot preview this message. You can still choose whether to revert files; they will be checked when you confirm.": "השירות הפועל אינו יכול להציג תצוגה מקדימה להודעה הזו. עדיין אפשר לבחור אם לשחזר קבצים; הם ייבדקו בעת האישור.",
++    "Another conversation is working in this folder. Only the conversation will be undone.": "שיחה אחרת עובדת בתיקייה הזו. רק השיחה תבוטל.",
++    "Search": "חיפוש",
++    "Filter sessions": "סינון שיחות",
++    "Navigation": "ניווט",
++    "More actions…": "פעולות נוספות…",
++    "Export…": "ייצוא…",
++    "Loading changes…": "טוען שינויים…",
++    "Archived conversations": "שיחות בארכיון",
++    "Search in the sidebar": "חיפוש בסרגל הצד",
++    "Welcome to Freehand": "ברוכים הבאים ל-Freehand",
++    "Give the model a freehand.": "תנו למודל חופש פעולה.",
++    "Your model. Your files. Room to get things done.": "המודל שלכם. הקבצים שלכם. מקום לעשות דברים.",
++    "Local file": "קובץ מקומי",
++    "Attached files": "קבצים מצורפים",
++    "Add images or files (or paste, or drop them here)": "הוסיפו תמונות או קבצים (או הדביקו, או גררו לכאן)",
++    "Ask anything, or describe a task": "שאלו כל דבר, או תארו משימה",
++    "Each conversation has its own local folder": "לכל שיחה יש תיקייה מקומית משלה",
++    "General": "כללי",
++    "Tools & connections": "כלים וחיבורים",
++    "Workspace & data": "סביבת עבודה ונתונים",
++    "Application": "יישום",
++    "Settings sections": "קטגוריות הגדרות",
++    "Settings section": "קטגוריית הגדרות",
++    "Close settings": "סגירת ההגדרות",
++    "Workspace": "סביבת עבודה",
++    "Workspace tools": "כלי סביבת עבודה",
++    "Workspace overview": "סקירת סביבת העבודה",
++    "Hide terminal": "הסתרת הטרמינל",
++    "Language": "שפה",
++    "Font": "גופן",
++    "Density": "צפיפות",
++    "Keyboard shortcuts": "קיצורי מקלדת",
++    "Settings": "הגדרות",
++    "Account": "חשבון",
++    "Defaults": "ברירות מחדל",
++    "MCP servers": "שרתי MCP",
++    "Skills": "Skills",
++    "About": "אודות",
++    "Close": "סגירה",
++    "Cancel": "ביטול",
++    "OK": "אישור",
++    "Save": "שמירה",
++    "Remove": "הסרה",
++    "Delete": "מחיקה",
++    "Replace": "החלפה",
++    "Continue": "המשך",
++    "Open": "פתיחה",
++    "Copy path": "העתקת הנתיב",
++    "Refresh": "רענון",
++    "Copy": "העתקה",
++    "Download": "הורדה",
++    "Preview": "תצוגה מקדימה",
++    "Open in app": "פתיחה ביישום",
++    "File preview": "תצוגה מקדימה של קובץ",
++    "Rendered": "מעובד",
++    "Source": "מקור",
++    "Show in Finder": "הצגה ב-Finder",
++    "Show in folder": "הצגה בתיקייה",
++    "Show rendered HTML": "הצגת HTML מעובד",
++    "Show HTML source": "הצגת מקור ה-HTML",
++    "Show rendered Markdown": "הצגת Markdown מעובד",
++    "Show Markdown source": "הצגת מקור ה-Markdown",
++    "No project": "ללא פרויקט",
++    "New session": "שיחה חדשה",
++    "New conversation": "שיחה חדשה",
++    "Projects": "פרויקטים",
++    "Conversations": "שיחות",
++    "Go anywhere": "מעבר מהיר",
++    "Search sessions": "חיפוש שיחות",
++    "Quick switcher": "מעבר מהיר",
++    "Files": "קבצים",
++    "Git": "Git",
++    "Terminal": "טרמינל",
++    "Activity": "פעילות",
++    "More…": "עוד…",
++    "Loading…": "טוען…",
++    "Try again": "ניסיון חוזר",
++    "Workbench": "שולחן עבודה",
++    "Working files": "קבצי עבודה",
++    "Conversation data": "נתוני שיחה",
++    "All files": "כל הקבצים",
++    "Changed files": "קבצים ששונו",
++    "Name": "שם",
++    "Recently modified": "שונו לאחרונה",
++    "Folder": "תיקייה",
++    "Editor": "עורך",
++    "Save as…": "שמירה בשם…",
++    "Feedback": "משוב",
++    "Review feedback": "סקירת משוב",
++    "Comment / feedback": "הערה / משוב",
++    "Changes": "שינויים",
++    "History": "היסטוריה",
++    "Branches": "ענפים",
++    "Worktrees": "עצי עבודה (Worktrees)",
++    "Remotes": "מאגרים מרוחקים",
++    "Stage selected": "הוספת הנבחרים ל-Stage",
++    "Unstage": "הסרה מ-Stage",
++    "Discard unstaged…": "ביטול שינויים שלא הועלו ל-Stage…",
++    "Commit message": "הודעת קומיט",
++    "Commit staged": "קומיט לקבצים שב-Stage",
++    "Staged": "ב-Stage",
++    "Stashes": "Stash",
++    "Working tree clean": "עץ העבודה נקי",
++    "No commits yet.": "עדיין אין קומיטים.",
++    "No stashes": "אין Stash",
++    "Fetch": "Fetch",
++    "Pull": "Pull",
++    "Push": "Push",
++    "Switch": "מעבר",
++    "Delete…": "מחיקה…",
++    "Merge…": "מיזוג…",
++    "Remove…": "הסרה…",
++    "Create & switch branch…": "יצירת ענף ומעבר אליו…",
++    "Add remote…": "הוספת מאגר מרוחק…",
++    "Open project": "פתיחת פרויקט",
++    "New isolated worktree…": "עץ עבודה מבודד חדש…",
++    "Stash (including untracked)": "Stash (כולל קבצים שאינם במעקב)",
++    "Pop stash": "שחזור Stash אחרון",
++    "New terminal": "טרמינל חדש",
++    "Interrupt": "הפסקה",
++    "Clear screen": "ניקוי המסך",
++    "Close terminal…": "סגירת הטרמינל…",
++    "Terminal input": "קלט לטרמינל",
++    "Connect / reload": "חיבור / טעינה מחדש",
++    "Open in browser": "פתיחה בדפדפן",
++    "Desktop": "שולחן עבודה",
++    "Mobile": "נייד",
++    "Local development server": "שרת פיתוח מקומי",
++    "Running": "רץ",
++    "Failed / interrupted": "נכשל / הופסק",
++    "Needs review": "דורש סקירה",
++    "All": "הכול",
++    "Mark reviewed": "סימון כנסקר",
++    "Stop": "עצירה",
++    "Clean up…": "ניקוי…",
++    "Restore": "שחזור",
++    "Delete permanently…": "מחיקה לצמיתות…",
++    "Trash is empty.": "הפח ריק.",
++    "No managed workspaces yet.": "עדיין אין סביבות עבודה מנוהלות.",
++    "This month": "החודש",
++    "Last 7 days": "7 הימים האחרונים",
++    "All time": "כל הזמן",
++    "Protocol": "פרוטוקול",
++    "Default model": "מודל ברירת מחדל",
++    "Custom API endpoint": "נקודת קצה מותאמת של API",
++    "API key environment variable": "משתנה סביבה של מפתח API",
++    "Reasoning effort": "מאמץ חשיבה (Reasoning effort)",
++    "Shell timeout (seconds)": "זמן קצוב לפקודות מעטפת (שניות)",
++    "Retry wait cap (seconds, optional)": "תקרת המתנה בין ניסיונות חוזרים (שניות, אופציונלי)",
++    "Save defaults": "שמירת ברירות המחדל",
++    "HTTP request retries": "ניסיונות חוזרים לבקשות HTTP",
++    "Stream reconnect retries": "ניסיונות חיבור מחדש לזרם",
++    "Stream idle timeout (milliseconds)": "זמן קצוב לזרם סרק (אלפיות שנייה)",
++    "Wait for network recovery": "להמתין לחזרת הרשת",
++    "On": "פעיל",
++    "Waiting for network": "ממתין לרשת",
++    "Retrying request": "מנסה שוב את הבקשה",
++    "Retrying empty reply": "מנסה שוב תשובה ריקה",
++    "Reconnecting": "מתחבר מחדש",
++    "Retrying now": "מנסה שוב עכשיו",
++    "Falling back from WebSockets to HTTPS transport.": "עובר מ-WebSockets לתעבורת HTTPS.",
++    "Connection interrupted — reconnecting…": "החיבור נקטע — מתחבר מחדש…",
++    "Gateway JSON (api_base, api_key_env)": "JSON של השער (api_base, api_key_env)",
++    "Extra request parameters (JSON)": "פרמטרים נוספים לבקשה (JSON)",
++    "Shell environment policy (JSON)": "מדיניות סביבת המעטפת (JSON)",
++    "Custom endpoint API key (optional; kept in credential storage)": "מפתח API לנקודת קצה מותאמת (אופציונלי; נשמר באחסון האישורים)",
++    "Skill name": "שם ה-Skill",
++    "New skill": "Skill חדש",
++    "Save skill": "שמירת ה-Skill",
++    "Edit": "עריכה",
++    "Import SKILL.md": "ייבוא SKILL.md",
++    "Install & edit skills": "התקנה ועריכה של Skills",
++    "Your instructions": "ההוראות שלכם",
++    "Endpoint & gateway": "נקודת קצה ושער",
++    "Language & shortcuts": "שפה וקיצורים",
++    "Service health & recovery": "בריאות השירות ושחזור",
++    "System": "מערכת",
++    "Monospace": "רוחב קבוע",
++    "Serif": "סריף",
++    "Comfortable": "מרווח",
++    "Compact": "קומפקטי",
++    "Font size": "גודל גופן",
++    "Default editor": "עורך ברירת מחדל",
++    "Sidebar": "סרגל צד",
++    "Reset shortcuts": "איפוס קיצורים",
++    "Press keys…": "לחצו על מקשים…",
++    "Copy diagnostics": "העתקת אבחון",
++    "Flush drafts": "שמירת טיוטות עכשיו",
++    "Export current draft": "ייצוא הטיוטה הנוכחית",
++    "Restart service…": "הפעלה מחדש של השירות…",
++    "Check for updates": "בדיקת עדכונים",
++    "Configuration: valid": "התצורה: תקינה",
++    "Draft storage is connected.": "אחסון הטיוטות מחובר.",
++    "Back up and reset invalid configuration": "גיבוי ואיפוס של תצורה לא תקינה",
++    "Theme": "ערכת נושא",
++    "Light": "בהיר",
++    "Dark": "כהה",
++    "Notifications": "התראות",
++    "Off": "כבוי",
++    "Full": "מלא",
++    "Titles": "כותרות",
++    "Model": "מודל",
++    "Connect": "התחברות",
++    "Sign out": "התנתקות",
++    "Sign in": "התחברות",
++    "Add a server": "הוספת שרת",
++    "Environment (or headers, for an address): NAME=VALUE, separated by spaces": "סביבה (או כותרות, עבור כתובת): NAME=VALUE, מופרדים ברווחים",
++    "The command that starts it, or its address": "הפקודה שמפעילה אותו, או כתובתו",
++    "Add": "הוספה",
++    "Pin": "הצמדה",
++    "Unpin": "ביטול הצמדה",
++    "Archive": "העברה לארכיון",
++    "Rename": "שינוי שם",
++    "Export": "ייצוא",
++    "Split": "פיצול",
++    "Wrap": "גלישת שורות",
++    "Undo these": "ביטול שינויים אלה",
++    "Nothing here. Running, failed and unread conversations appear automatically.": "אין כאן כלום. שיחות רצות, שנכשלו או שלא נקראו יופיעו אוטומטית.",
++    "Choose New terminal to start a shell in this conversation's folder.": "בחרו 'טרמינל חדש' כדי להפעיל מעטפת בתיקיית השיחה הזו.",
++    "If framing is blocked by the development server, open it in your browser instead.": "אם שרת הפיתוח חוסם הצגה בתוך מסגרת, פתחו אותו בדפדפן.",
++    "Local session estimates, not a provider bill or remaining subscription quota.": "הערכות של שיחות מקומיות, לא חשבונית של הספק ולא מכסת המנוי שנותרה.",
++    "Read only · first 1,000 rows / 100 columns": "לקריאה בלבד · 1,000 השורות הראשונות / 100 עמודות",
++    "Some models have unknown pricing; totals are incomplete.": "לחלק מהמודלים אין תמחור ידוע; הסכומים חלקיים.",
++    "Sent while the model worked": "נשלחה בזמן שהמודל עבד",
++    "Send": "שליחה",
++    "Stopped": "נעצר",
++    "Loading file…": "טוען קובץ…",
++    "Could not load this image.": "לא ניתן לטעון את התמונה הזו.",
++    "Show fewer": "הצגת פחות",
++    "No projects yet": "עדיין אין פרויקטים",
++    "Give the model a freehand!": "תנו למודל חופש פעולה!",
++    "Connect a model": "חיבור מודל",
++    "One loop, one bash tool, and a transcript the model edits itself.": "לולאה אחת, כלי bash אחד, ותמליל שהמודל עורך בעצמו.",
++    "Work in": "עבודה ב",
++    "Keys and commands": "מקשים ופקודות",
++    "Revert this file…": "שחזור הקובץ הזה…",
++    "The diff is long; only its beginning is shown.": "ה-diff ארוך; מוצגת רק ההתחלה שלו.",
++    "Copy the file's path": "העתקת נתיב הקובץ",
++    "Use": "שימוש",
++    "Save & use": "שמירה ושימוש",
++    "Credentials": "אישורים",
++    "Open the sign-in page": "פתיחת דף ההתחברות",
++    "Appearance": "מראה",
++    "Check": "בדיקה",
++    "None yet.": "עדיין אין.",
++    "File path copied": "נתיב הקובץ הועתק",
++    "This document type has no inline preview. Download it or open it with an app instead.": "לסוג המסמך הזה אין תצוגה מקדימה בתוך היישום. הורידו אותו או פתחו אותו ביישום אחר.",
++    "This is a binary file or not UTF-8 text. Download it or open it with an app instead.": "זהו קובץ בינארי או שאינו טקסט UTF-8. הורידו אותו או פתחו אותו ביישום אחר.",
++    "Preview in sidebar": "תצוגה מקדימה בסרגל הצד",
++    "Browse files": "עיון בקבצים",
++    "Preview unavailable": "תצוגה מקדימה אינה זמינה",
++    "Previewed files": "קבצים שנצפו",
++    "Show PDF controls": "הצגת פקדי PDF",
++    "Hide PDF controls": "הסתרת פקדי PDF",
++    "Open with default app": "פתיחה ביישום ברירת המחדל",
++    "Open in Preview": "פתיחה ב-Preview",
++    "New session here": "שיחה חדשה כאן",
++    "Copy its path": "העתקת הנתיב שלו",
++    "Remove from the sidebar": "הסרה מסרגל הצד",
++    "Export as a web page": "ייצוא כדף אינטרנט",
++    "Export as Markdown": "ייצוא כ-Markdown",
++    "Add a project…": "הוספת פרויקט…",
++    "What the files changed": "מה שהקבצים שינו",
++    "Undo those changes": "ביטול השינויים האלה",
++    "Go back to an earlier message": "חזרה להודעה קודמת",
++    "Look inside the model's context": "הצצה להקשר של המודל",
++    "Copy the last reply": "העתקת התשובה האחרונה",
++    "Copy working directory": "העתקת תיקיית העבודה",
++    "Copied": "הועתק",
++    "Copy reply": "העתקת התשובה",
++    "Show it whole": "הצגה במלואה",
++    "Image preview": "תצוגה מקדימה של תמונה",
++    "Preview image": "תצוגה מקדימה של התמונה",
++    "Zoom in": "הגדלה",
++    "Zoom out": "הקטנה",
++    "Zoom level": "רמת זום",
++    "Actual size": "גודל אמיתי",
++    "Fit": "התאמה",
++    "Fit to window": "התאמה לחלון",
++    "Scroll to zoom · Drag to pan · Double-click to fit": "גלילה לזום · גרירה להזזה · לחיצה כפולה להתאמה",
++    "Could not reach the clipboard": "אי אפשר לגשת ללוח ההעתקה",
++    "Nothing to copy yet": "אין עדיין מה להעתיק",
++    "Moved to the trash": "הועבר לפח",
++    "Key removed": "המפתח הוסר",
++    "Branched into a new chat": "הוסתעפה שיחה חדשה",
++    "Nothing to go back to yet": "אין עדיין לאן לחזור",
++    "There is no session yet": "עדיין אין שיחה",
++    "No session yet": "עדיין אין שיחה",
++    "No file has changed since your last message": "אף קובץ לא השתנה מאז ההודעה האחרונה שלכם",
++    "Finish signing in in your browser": "סיימו את ההתחברות בדפדפן",
++    "Each new session gets its own local work folder. Files stay when you close the app.": "כל שיחה חדשה מקבלת תיקיית עבודה מקומית משלה. הקבצים נשארים גם כשסוגרים את היישום.",
++    "/ commands · @ files · ! your own shell": "/ פקודות · @ קבצים · ! המעטפת שלכם",
++    "Enter steers · ⌘Enter queues · Esc stops": "Enter מכוון · ⌘Enter מעמיד בתור · Esc עוצר",
++    "Enter steers · Ctrl+Enter queues · Esc stops": "Enter מכוון · Ctrl+Enter מעמיד בתור · Esc עוצר",
++    "Enter sends for the next step · ⌘Enter queues · Esc stops": "Enter שולח לשלב הבא · ⌘Enter מעמיד בתור · Esc עוצר",
++    "Enter sends for the next step · Ctrl+Enter queues · Esc stops": "Enter שולח לשלב הבא · Ctrl+Enter מעמיד בתור · Esc עוצר",
++    "Enter sends · ⌘Enter queues · Shift+Enter new line": "Enter שולח · ⌘Enter מעמיד בתור · Shift+Enter שורה חדשה",
++    "Enter sends · Ctrl+Enter queues · Shift+Enter new line": "Enter שולח · Ctrl+Enter מעמיד בתור · Shift+Enter שורה חדשה",
++    "Queued messages were not sent; they are back in the input.": "הודעות שהיו בתור לא נשלחו; הן חזרו לתיבת הקלט.",
++    "Steer (Enter)": "כיוון (Enter)",
++    "send; while working, steer": "שליחה; בזמן עבודה, כיוון",
++    "queue until the current turn finishes": "המתנה בתור עד שהתור הנוכחי יסתיים",
++    "Esc stops the model · Enter steers it as it works": "Esc עוצר את המודל · Enter מכוון אותו בזמן העבודה",
++    "Esc stops the model · Enter queues a message for its next step": "Esc עוצר את המודל · Enter מעמיד הודעה בתור לשלב הבא שלו",
++    "Working in another Freehand window or terminal: followed here as it goes": "עובד בחלון Freehand אחר או בטרמינל: מתעדכן כאן תוך כדי",
++    "Stopping…": "עוצר…",
++    "Working": "עובד",
++    "Worked": "עבד",
++    "Back to latest ↓": "חזרה לאחרון ↓",
++    "What should the model do?": "מה על המודל לעשות?",
++    "Message to the model": "הודעה למודל",
++    "Model and reasoning effort": "מודל ומאמץ חשיבה",
++    "Attach images or files": "צירוף תמונות או קבצים",
++    "Session menu": "תפריט השיחה",
++    "Rename (Enter or F2)": "שינוי שם (Enter או F2)",
++    "Find in this conversation": "חיפוש בשיחה הזו",
++    "Appearance & keys": "מראה ומקשים",
++    "Connections": "חיבורים",
++    "Usage": "שימוש",
++    "Workspaces": "סביבות עבודה",
++    "Trash": "פח",
++    "Service health": "בריאות השירות",
++    "Activity: running, failed and unread conversations": "פעילות: שיחות רצות, שנכשלו ושלא נקראו",
++    "Pinned": "מוצמדות",
++    "Undo": "ביטול",
++    "Added": "נוסף",
++    "Changed": "שונה",
++    "Removed": "הוסר",
++    "Rewind": "חזרה לאחור",
++    "Branch": "ענף",
++    "Rename…": "שינוי שם…",
++    "Archive…": "העברה לארכיון…",
++    "Show more": "הצגת עוד",
++    "Sessions, projects and actions": "שיחות, פרויקטים ופעולות",
++    "Search sessions, projects and actions…": "חיפוש שיחות, פרויקטים ופעולות…",
++    "Sessions": "שיחות",
++    "Actions": "פעולות",
++    "No title": "ללא כותרת",
++    "(no title)": "(ללא כותרת)",
++    "No conversations yet": "עדיין אין שיחות",
++    "No sessions yet": "עדיין אין שיחות",
++    "High": "גבוה",
++    "Medium": "בינוני",
++    "Low": "נמוך",
++    "Minimal": "מינימלי",
++    "Max": "מרבי",
++    "Extra high": "גבוה מאוד",
++    "Context": "הקשר",
++    "Hide the sidebar": "הסתרת סרגל הצד",
++    "Close the sidebar": "סגירת סרגל הצד",
++    "Show the sidebar": "הצגת סרגל הצד",
++    "New conversation without a project": "שיחה חדשה ללא פרויקט",
++    "Add a project": "הוספת פרויקט",
++    "Add a project: a folder to work in": "הוספת פרויקט: תיקייה לעבודה",
++    "Resize sessions sidebar": "שינוי רוחב סרגל השיחות",
++    "Resize details panel": "שינוי רוחב לוח הפרטים",
++    "The branch the work is on": "הענף שהעבודה נמצאת בו",
++    "Send (Enter)": "שליחה (Enter)",
++    "Stop (Esc)": "עצירה (Esc)",
++    "Send to the model as it works (Enter)": "שליחה למודל בזמן שהוא עובד (Enter)",
++    "The model works on this session elsewhere; send once it is done": "המודל עובד על השיחה הזו במקום אחר; שלחו כשיסיים",
++    "Pin to the top": "הצמדה לראש הרשימה",
++    "Search models": "חיפוש מודלים",
++    "Models": "מודלים",
++    "Favorites": "מועדפים",
++    "Recent": "אחרונים",
++    "All models": "כל המודלים",
++    "Loading models…": "טוען מודלים…",
++    "Other connections' models": "מודלים של חיבורים אחרים",
++    "This connection lists no models.": "החיבור הזה אינו מציג רשימת מודלים.",
++    "Add a key or sign in under Settings → Models.": "הוסיפו מפתח או התחברו ב-הגדרות ← מודלים.",
++    "This service does not list its models. Type a model's name to use it.": "השירות הזה אינו מציג את רשימת המודלים שלו. הקלידו שם מודל כדי להשתמש בו.",
++    "Kept in auth.json in Freehand's home, readable by your account only. A key is never shown again once saved.": "נשמר ב-auth.json בתיקיית הבית של Freehand, קריא רק לחשבון שלכם. מפתח לא מוצג שוב לאחר שנשמר.",
++    "Your ChatGPT plan": "תוכנית ChatGPT שלכם",
++    "Continue with ChatGPT": "המשך עם ChatGPT",
++    "Add a key": "הוספת מפתח",
++    "Hide other providers": "הסתרת ספקים אחרים",
++    "saved": "נשמר",
++    "The model's thinking": "החשיבה של המודל",
++    "Shown as text, as one line each to open, or not at all": "מוצגת כטקסט, כשורה אחת לפתיחה, או בכלל לא",
++    "Text": "טקסט",
++    "Hidden": "מוסתרת",
++    "Conversation": "שיחה",
++    "When a turn ends while you are elsewhere": "כשתור מסתיים בזמן שאתם במקום אחר",
++    "A system notification": "התראת מערכת",
++    "Quiet": "שקט",
++    "Notify": "התראה",
++    "Notifications are blocked for this page: allow them in the browser's settings for this site, then choose Notify again.": "ההתראות חסומות עבור הדף הזה: אפשרו אותן בהגדרות הדפדפן עבור האתר הזה, ואז בחרו 'התראה' שוב.",
++    "This browser cannot show notifications.": "הדפדפן הזה אינו יכול להציג התראות.",
++    "Nothing spent in this period.": "לא הוצא דבר בתקופה הזו.",
++    "Open in editor": "פתיחה בעורך",
++    "Automatic compaction": "דחיסה אוטומטית",
++    "Choose how Freehand looks and works.": "בחרו איך Freehand נראה ופועל.",
++    "Select a shortcut and press new keys. Esc cancels.": "בחרו קיצור והקישו מקשים חדשים. Esc מבטל.",
++    "Terminal drawer": "מגירת הטרמינל",
++    "Side panel": "לוח צד",
++    "Defaults for new conversations. Existing conversations keep their configuration. Keys stay in Account settings or environment variables, never in the endpoint URL.": "ברירות מחדל לשיחות חדשות. שיחות קיימות שומרות על התצורה שלהן. מפתחות נשארים בהגדרות החשבון או במשתני סביבה, ולעולם לא בכתובת נקודת הקצה.",
++    "A session is told their names; the model reaches them from bash with `freehand mcp`, and lists a server's tools only when it wants them.": "השיחה מקבלת את שמותיהם; המודל ניגש אליהם מ-bash באמצעות `freehand mcp`, ומציג את הכלים של שרת רק כשהוא צריך אותם.",
++    "Instructions you keep for particular kinds of task, one SKILL.md each. A session is told their names and descriptions; the model reads one when the task matches.": "הוראות שאתם שומרים לסוגי משימות מסוימים, קובץ SKILL.md אחד לכל אחד. השיחה מקבלת את שמותיהם ותיאוריהם; המודל קורא אחד מהם כשהמשימה מתאימה.",
++    "Install a local SKILL.md or paste text below. Review it before installing. Only user skills are editable here. Project skills stay in their project. No installer is run.": "התקינו SKILL.md מקומי או הדביקו טקסט למטה. עיינו בו לפני ההתקנה. כאן ניתן לערוך רק Skills של המשתמש. Skills של פרויקט נשארים בפרויקט שלהם. לא מופעל אף מתקין.",
++    "Time filters include whole sessions last updated in the period, not exact invoice periods. Provider quota is not exposed by all APIs; no balance is invented here.": "מסנני הזמן כוללים שיחות שלמות שעודכנו לאחרונה בתקופה, לא תקופות חיוב מדויקות. לא כל ממשקי ה-API חושפים את מכסת הספק; לא ממציאים כאן יתרה.",
++    "Monthly budget (USD, informational; does not stop models)": "תקציב חודשי (USD, מידע בלבד; אינו עוצר מודלים)",
++    "No budget": "ללא תקציב",
++    "Estimated cost over time": "עלות משוערת לאורך זמן",
++    "No project folders are persistent, not temporary. Forks can share one folder. Trash still owns its files; only unreferenced workspaces can be cleaned.": "תיקיות של שיחות ללא פרויקט הן קבועות, לא זמניות. פיצולים יכולים לשתף תיקייה אחת. הפח עדיין הבעלים של הקבצים שלו; ניתן לנקות רק סביבות עבודה שאין אליהן הפניות.",
++    "Deleted conversations can be restored with their history, attachments and snapshots. Permanent deletion does not delete their working files.": "שיחות שנמחקו ניתנות לשחזור עם ההיסטוריה, הקבצים המצורפים והתמונות-מצב שלהן. מחיקה לצמיתות אינה מוחקת את קבצי העבודה שלהן.",
++    "The terminal has the same sessions: `freehand -c` continues the latest one here, `freehand --resume` picks one.": "בטרמינל יש את אותן שיחות: `freehand -c` ממשיך את האחרונה כאן, `freehand --resume` בוחר אחת.",
++    "Start your dev server in Terminal, then connect here. This does not start commands or proxy credentials. Only local servers are allowed.": "הפעילו את שרת הפיתוח בטרמינל ואז התחברו אליו כאן. הפעולה הזו לא מפעילה פקודות ולא מעבירה אישורים. מותרים רק שרתים מקומיים.",
++    "Side-by-side diff": "diff זה לצד זה",
++    "Wrap diff lines": "גלישת שורות ב-diff",
++    "↑ ↓ to choose · Enter to open · Esc to close": "↑ ↓ לבחירה · Enter לפתיחה · Esc לסגירה",
++    "Quick switcher results": "תוצאות המעבר המהיר",
++    "Clear": "ניקוי",
++    "Send Ctrl-C": "שליחת Ctrl-C",
++    "Clear the screen": "ניקוי המסך",
++    "Hide the terminal": "הסתרת הטרמינל",
++    "Dismiss": "סגירה",
++    "Previous match": "ההתאמה הקודמת",
++    "Next match": "ההתאמה הבאה",
++    "Suggestions": "הצעות",
++    "Details": "פרטים",
++    "Conversation turns": "תורות השיחה",
++    "Conversation preview": "תצוגה מקדימה של השיחה",
++    "Only archived sessions": "רק שיחות בארכיון",
++    "Unarchive": "הוצאה מהארכיון",
++    "Archived": "בארכיון",
++    "Unarchived": "הוצאה מהארכיון",
++    "Pinned to the top": "הוצמדה לראש הרשימה",
++    "Unpinned": "ההצמדה בוטלה",
++    "Freehand talks to the model service you choose, with your own account or key.": "Freehand מתחבר לשירות המודלים שתבחרו, עם החשבון או המפתח שלכם.",
++    "Connect a model to send this. Your message stays here until you do.": "חברו מודל כדי לשלוח את זה. ההודעה שלכם נשארת כאן עד אז.",
++    "Use your ChatGPT plan": "שימוש בתוכנית ChatGPT שלכם",
++    "Paste an OpenAI API key": "הדביקו מפתח API של OpenAI",
++    "Billed to your API account": "מחויב לחשבון ה-API שלכם",
++    "Paste an Anthropic API key": "הדביקו מפתח API של Anthropic",
++    "Claude models": "מודלים של Claude",
++    "Other providers": "ספקים אחרים",
++    "More services": "שירותים נוספים",
++    "API key": "מפתח API",
++    "Pick the service you have an account with to start.": "בחרו את השירות שיש לכם בו חשבון כדי להתחיל.",
++    "Freehand talks to the service directly, with your own account or key.": "Freehand מתחבר ישירות לשירות, עם החשבון או המפתח שלכם.",
++    "DeepSeek, OpenRouter, Gemini, Kimi, Qwen…": "DeepSeek, OpenRouter, Gemini, Kimi, Qwen…",
++    "Do you trust the files in this folder?": "האם אתם סומכים על הקבצים בתיקייה הזו?",
++    "Yes, I trust this folder": "כן, אני סומך על התיקייה הזו",
++    "No": "לא",
++    "Its AGENTS.md and project skills are loaded": "קובצי AGENTS.md ו-Skills של הפרויקט נטענים",
++    "Its AGENTS.md and project skills are left out": "קובצי AGENTS.md ו-Skills של הפרויקט אינם נכללים",
++    "Either way, commands run with your permissions: Freehand has no sandbox. Use a container for code you do not trust.": "בכל מקרה, הפקודות רצות עם ההרשאות שלכם: ל-Freehand אין ארגז חול. השתמשו במכל (container) עבור קוד שאינכם בוטחים בו.",
++    "Delete this session?": "למחוק את השיחה הזו?",
++    "A title for this session.": "כותרת לשיחה הזו.",
++    "Archived: out of the list, and found by search": "בארכיון: מחוץ לרשימה, ונמצאת בחיפוש",
++    "Back in the list": "חזרה לרשימה",
++    "Pinned to the top of the list": "הוצמדה לראש הרשימה",
++    "Restored": "שוחזר",
++    "Rewound": "הוחזר לאחור",
++    "Nothing to revert": "אין מה לשחזר",
++    "Copy saved": "ההעתקה נשמרה",
++    "Skill saved": "ה-Skill נשמר",
++    "Sent in place of the earlier message": "נשלחה במקום ההודעה הקודמת",
++    "This waits until the model is done": "זה ממתין עד שהמודל יסיים",
++    "Open a session to use this file.": "פתחו שיחה כדי להשתמש בקובץ הזה.",
++    "Still stopping — try again in a moment": "עדיין עוצר — נסו שוב בעוד רגע",
++    "Wait for the attached files to finish reading": "המתינו לסיום קריאת הקבצים המצורפים",
++    "Some attachments could not be added. Remove or reattach the failed files before sending.": "לא ניתן היה להוסיף חלק מהקבצים המצורפים. הסירו או צרפו מחדש את הקבצים שנכשלו לפני השליחה.",
++    "Requires a local file path": "דורש נתיב לקובץ מקומי",
++    "Paths inserted only — file contents are not attached": "הוכנסו רק נתיבים — תוכן הקבצים לא צורף",
++    "This is the folder Freehand was opened in: it stays": "זו התיקייה ש-Freehand נפתח בה: היא נשארת",
++    "This session was deleted (moved to Freehand's trash folder)": "השיחה הזו נמחקה (הועברה לתיקיית הפח של Freehand)",
++    "The sign-in could not start": "לא ניתן היה להתחיל את ההתחברות",
++    "Choose a unique modified shortcut. Editing and system shortcuts are reserved.": "בחרו קיצור ייחודי ששונה. קיצורי עריכה וקיצורי מערכת שמורים.",
++    "Native shortcut settings could not be updated.": "לא ניתן היה לעדכן את הגדרות הקיצורים של היישום.",
++    "Worktree created. New conversations here have an isolated working folder.": "עץ העבודה נוצר. לשיחות חדשות כאן יש תיקיית עבודה מבודדת.",
++    "Shortcuts": "קיצורים",
++    "Advanced": "מתקדם",
++    "Tools": "כלים",
++    "Data": "נתונים",
++    "Progress updates": "עדכוני התקדמות",
++    "Restart the local service to use progress updates. Reloading the window only refreshes the interface.": "הפעילו מחדש את השירות המקומי כדי להשתמש בעדכוני התקדמות. רענון החלון מרענן רק את הממשק.",
++    "Restart the local service to use progress updates. Reloading the window only refreshes the interface. Stop and restart freehand web, then reopen its address.": "הפעילו מחדש את השירות המקומי כדי להשתמש בעדכוני התקדמות. רענון החלון מרענן רק את הממשק. עצרו והפעילו מחדש את freehand web ואז פתחו שוב את הכתובת שלו.",
++    "Restart required": "נדרשת הפעלה מחדש",
++    "Progress updates saved": "עדכוני ההתקדמות נשמרו",
++    "Apply progress updates to": "החלת עדכוני התקדמות על",
++    "Brief updates before tools, at key findings and when work goes quiet. On by default.": "עדכונים קצרים לפני הפעלת כלים, בממצאים חשובים וכשהעבודה שקטה. פעיל כברירת מחדל.",
++    "Next question": "השאלה הבאה",
++    "Enable next-question suggestions?": "להפעיל הצעות לשאלה הבאה?",
++    "Enable suggestions": "הפעלת הצעות",
++    "Next-question suggestions saved": "הצעות לשאלה הבאה נשמרו",
++    "Apply next-question suggestions to": "החלת הצעות לשאלה הבאה על",
++    "Suggested next message": "הודעה מוצעת הבאה",
++    "A suggested next message after a reply. Tab or → accepts; nothing is sent automatically. Off by default.": "הודעה מוצעת אחרי תשובה. Tab או → מאשרים; דבר אינו נשלח אוטומטית. כבוי כברירת מחדל.",
++    "This may increase your costs. Each suggestion sends recent conversation text to this conversation's model in a separate request, not included in its cost counter. Cancelling cannot undo tokens already billed. Suggestions never send themselves.": "הדבר עלול להגדיל את העלויות שלכם. כל הצעה שולחת טקסט עדכני מהשיחה למודל של השיחה הזו בבקשה נפרדת, שאינה נכללת במונה העלות שלה. ביטול אינו מבטל טוקנים שכבר חויבו. הצעות לעולם אינן נשלחות מעצמן.",
++    "Restart the local service to use next-question suggestions. Reloading the window only refreshes the interface.": "הפעילו מחדש את השירות המקומי כדי להשתמש בהצעות לשאלה הבאה. רענון החלון מרענן רק את הממשק.",
++    "Restart the local service to use next-question suggestions. Reloading the window only refreshes the interface. Stop and restart freehand web, then reopen its address.": "הפעילו מחדש את השירות המקומי כדי להשתמש בהצעות לשאלה הבאה. רענון החלון מרענן רק את הממשק. עצרו והפעילו מחדש את freehand web ואז פתחו שוב את הכתובת שלו.",
++    "Applies after the current turn": "יחול אחרי התור הנוכחי",
++    "This conversation and new ones": "השיחה הזו ושיחות חדשות",
++    "How conversations behave, and when Freehand asks for your attention.": "איך שיחות מתנהגות, ומתי Freehand מבקש את תשומת לבכם.",
++    "Theme, type and spacing. The theme follows you to every window.": "ערכת נושא, כתב ומרווחים. ערכת הנושא עוברת איתכם לכל חלון.",
++    "Keys for what you do most. Choose one and press the new keys.": "מקשים לדברים שאתם עושים הכי הרבה. בחרו אחד והקישו את המקשים החדשים.",
++    "The services that run your models. Keys stay on this computer.": "השירותים שמריצים את המודלים שלכם. המפתחות נשארים במחשב הזה.",
++    "What happens when a long conversation outgrows the model's context window.": "מה קורה כששיחה ארוכה חורגת מחלון ההקשר של המודל.",
++    "Tools from MCP servers. The model reaches them from bash with freehand mcp.": "כלים משרתי MCP. המודל ניגש אליהם מ-bash באמצעות freehand mcp.",
++    "Instructions you keep for particular kinds of task, read by the model when one matches.": "הוראות שאתם שומרים לסוגי משימות מסוימים, והמודל קורא אותן כשאחת מתאימה.",
++    "What your conversations cost, estimated from the tokens they used.": "כמה עלו השיחות שלכם, בהערכה לפי הטוקנים שהשתמשו בהם.",
++    "Folders Freehand made so a conversation could work apart from your checkout.": "תיקיות ש-Freehand יצר כדי ששיחה תוכל לעבוד בנפרד מהעותק שלכם.",
++    "Deleted conversations, with their history, until you delete them for good.": "שיחות שנמחקו, עם ההיסטוריה שלהן, עד שתמחקו אותן לצמיתות.",
++    "Defaults for new conversations: protocol, endpoint and limits.": "ברירות מחדל לשיחות חדשות: פרוטוקול, נקודת קצה ומגבלות.",
++    "The model new conversations use, and how Freehand reaches it. Open conversations keep theirs.": "המודל ששיחות חדשות משתמשות בו, והדרך ש-Freehand מתחבר אליו. שיחות פתוחות שומרות על שלהן.",
++    "Sign in or save a key once; every connection to that service uses it. Keys stay on this computer.": "התחברו או שמרו מפתח פעם אחת; כל חיבור לשירות הזה ישתמש בו. המפתחות נשארים במחשב הזה.",
++    "Accounts and keys": "חשבונות ומפתחות",
++    "More providers": "ספקים נוספים",
++    "Fewer providers": "פחות ספקים",
++    "New conversations": "שיחות חדשות",
++    "Service": "שירות",
++    "Change…": "שינוי…",
++    "From environment": "מהסביבה",
++    "Saved": "נשמר",
++    "Signed in": "מחובר",
++    "New conversations use": "שיחות חדשות משתמשות ב",
++    "Default": "ברירת מחדל",
++    "Make default": "הגדרה כברירת מחדל",
++    "Save and make default": "שמירה והגדרה כברירת מחדל",
++    "Advanced…": "מתקדם…",
++    "Custom endpoint": "נקודת קצה מותאמת",
++    "Your gateway": "השער שלכם",
++    "Protocol, endpoint and limits": "פרוטוקול, נקודת קצה ומגבלות",
++    "New conversations use this service": "שיחות חדשות משתמשות בשירות הזה",
++    "New conversations will use this service": "שיחות חדשות ישתמשו בשירות הזה",
++    "Remove the saved key?": "להסיר את המפתח השמור?",
++    "key removed": "המפתח הוסר",
++    "Pick another service below with Make default. Conversations already open keep the one they started with.": "בחרו שירות אחר למטה באמצעות 'הגדרה כברירת מחדל'. שיחות שכבר פתוחות ממשיכות עם השירות שהתחילו בו.",
++    "Keys are kept in auth.json in Freehand's home, readable by your account only, and never shown again once saved.": "המפתחות נשמרים ב-auth.json בתיקיית הבית של Freehand, קריאים רק לחשבון שלכם, ולעולם לא מוצגים שוב לאחר השמירה.",
++    "As text, as a title you can open, or not at all": "כטקסט, ככותרת שאפשר לפתוח, או בכלל לא",
++    "Open files in": "פתיחת קבצים ב",
++    "The editor that Open in editor uses": "העורך ש'פתיחה בעורך' משתמש בו",
++    "When a reply is ready": "כשתשובה מוכנה",
++    "A notification, while you are in another window or conversation": "התראה, כשאתם בחלון או בשיחה אחרים",
++    "Notify when a reply is ready": "התראה כשתשובה מוכנה",
++    "Notifications are blocked for this page: allow them in the browser's settings for this site, then turn this on again.": "ההתראות חסומות עבור הדף הזה: אפשרו אותן בהגדרות הדפדפן עבור האתר הזה, ואז הפעילו שוב.",
++    "Servers": "שרתים",
++    "No MCP servers yet.": "עדיין אין שרתי MCP.",
++    "How the model refers to it": "איך המודל מתייחס אליו",
++    "Command or address": "פקודה או כתובת",
++    "What starts it, or its http(s) address": "מה שמפעיל אותו, או כתובת http(s) שלו",
++    "Environment": "סביבה",
++    "NAME=VALUE pairs (headers, for an address)": "זוגות NAME=VALUE (כותרות, עבור כתובת)",
++    "Add server": "הוספת שרת",
++    "Ask the server which tools it offers": "שאלו את השרת אילו כלים הוא מציע",
++    "Asking…": "שואל…",
++    "It answers, and offers no tools.": "הוא עונה, ואינו מציע כלים.",
++    "From this project": "מהפרויקט הזה",
++    "Instructions for every conversation": "הוראות לכל שיחה",
++    "Where things are": "היכן הדברים נמצאים",
++    "The terminal has the same conversations: freehand -c continues the latest one here, freehand --resume picks one.": "בטרמינל יש את אותן שיחות: freehand -c ממשיך את האחרונה כאן, freehand --resume בוחר אחת.",
++    "No changes yet": "עדיין אין שינויים",
++    "Nothing changed": "דבר לא השתנה",
++    "Changes are not tracked here": "שינויים לא נעקבים כאן",
++    "Side by side": "זה לצד זה",
++    "Wrap long lines": "גלישת שורות ארוכות",
++    "Its own folder": "תיקייה משלה",
++    "Search projects": "חיפוש פרויקטים",
++    "Choose a project": "בחירת פרויקט",
++    "No project matches": "אין פרויקט תואם",
++    "New conversation here": "שיחה חדשה כאן",
++    "Preview a local site": "תצוגה מקדימה של אתר מקומי",
++    "Open a terminal": "פתיחת טרמינל",
++    "Load again": "טעינה מחדש",
++    "Open in your browser": "פתיחה בדפדפן שלכם",
++    "As wide as the panel": "ברוחב הלוח",
++    "As wide as a phone": "ברוחב טלפון",
++    "Development server URL": "כתובת שרת הפיתוח",
++    "Nothing to commit": "אין מה לבצע עליו קומיט",
++    "Git actions": "פעולות Git",
++    "Close (Esc)": "סגירה (Esc)",
++    "Show": "הצגה",
++    "Sort by": "מיון לפי",
++    "View options and actions": "אפשרויות תצוגה ופעולות",
++    "Folder actions": "פעולות תיקייה",
++    "Filter this folder": "סינון התיקייה הזו",
++    "Check again": "בדיקה חוזרת",
++    "Connection check": "בדיקת חיבור",
++    "Check connection": "בדיקת חיבור",
++    "Lists models using the saved address and credentials.": "מציג מודלים לפי הכתובת והאישורים השמורים.",
++    "Saved ·": "נשמר ·",
++    "Checking connection…": "בודק חיבור…",
++    "No models listed; a model ID can still be entered manually.": "לא הוצגו מודלים; עדיין אפשר להקליד מזהה מודל ידנית.",
++    "No conversation yet": "עדיין אין שיחה",
++    "A conversation's files, Git and preview show here. Starting one does not call a model.": "הקבצים, Git והתצוגה המקדימה של שיחה מופיעים כאן. התחלת שיחה אינה קוראת למודל.",
++    "Start a conversation": "התחלת שיחה",
++    "Describe the change you want. It will be added to your draft, not sent automatically.": "תארו את השינוי שאתם רוצים. הוא יתווסף לטיוטה שלכם ולא יישלח אוטומטית.",
++    "Feedback added to draft": "המשוב נוסף לטיוטה",
++    "Weekly limit": "מגבלה שבועית",
++    "Limit": "מגבלה",
++    "Install Codex CLI…": "התקנת Codex CLI…",
++    "Install the Codex CLI?": "להתקין את Codex CLI?",
++    "Install": "התקנה",
++    "Codex CLI was not installed.": "Codex CLI לא הותקן.",
++    "Manage usage ↗": "ניהול שימוש ↗",
++    "Unknown model": "מודל לא מוכר",
++    "No price": "ללא מחיר",
++    "Nothing here matches.": "שום דבר כאן לא תואם.",
++    "This folder is empty.": "התיקייה הזו ריקה.",
++    "Open working folder": "פתיחת תיקיית העבודה",
++    "Move to project…": "העברה לפרויקט…",
++    "Detached HEAD": "HEAD מנותק",
++    "Up to date": "מעודכן",
++    "No upstream": "אין upstream",
++    "No textual difference.": "אין הבדל טקסטואלי.",
++    "Diff truncated": "ה-diff נחתך",
++    "A blank page? The server may refuse to be framed: open it in your browser.": "דף ריק? ייתכן שהשרת מסרב להיות מוצג במסגרת: פתחו אותו בדפדפן שלכם.",
++    "Start your dev server in a terminal, then type its address above. Only addresses on this computer open here.": "הפעילו את שרת הפיתוח בטרמינל ואז הקלידו את הכתובת שלו למעלה. נפתחות כאן רק כתובות במחשב הזה.",
++    "Mark all reviewed": "סימון הכול כנסקר",
++    "just now": "הרגע",
++    "Working in another window": "עובד בחלון אחר",
++    "Writing a reply": "כותב תשובה",
++    "Retrying…": "מנסה שוב…",
++    "Compacting the context…": "דוחס את ההקשר…",
++    "Working…": "עובד…",
++    "Done": "הושלם",
++    "Failed": "נכשל",
++    "Interrupted": "הופסק",
++    "Idle": "במנוחה",
++    "Marked as reviewed": "סומן כנסקר",
++    "Nothing running": "דבר אינו רץ",
++    "Nothing failed": "דבר לא נכשל",
++    "All caught up": "הכול מעודכן",
++    "No conversations": "אין שיחות",
++    "Conversations that are working appear here, with what they are doing.": "שיחות שעובדות מופיעות כאן, עם מה שהן עושות.",
++    "Reviewed ones leave this list; All still has them.": "שיחות שנסקרו עוזבות את הרשימה הזו; 'הכול' עדיין מציג אותן.",
++    "Space used": "שטח בשימוש",
++    "Folders": "תיקיות",
++    "files": "קבצים",
++    "Not used by a conversation": "לא בשימוש של שיחה",
++    "Permanently remove workspace": "הסרת סביבת העבודה לצמיתות",
++    "No workspaces yet.": "עדיין אין סביבות עבודה.",
++    "A project folder is yours and is never cleaned up here. A workspace of a conversation in the Trash stays until that conversation is deleted for good.": "תיקיית פרויקט היא שלכם ולעולם אינה מנוקה כאן. סביבת עבודה של שיחה שבפח נשארת עד שהשיחה נמחקת לצמיתות.",
++    "7 days": "7 ימים",
++    "This year": "השנה",
++    "Period": "תקופה",
++    "Covered by your plan this month, at API prices": "מכוסה בתוכנית שלכם החודש, במחירי API",
++    "Covered by your plan in the last 7 days, at API prices": "מכוסה בתוכנית שלכם ב-7 הימים האחרונים, במחירי API",
++    "Covered by your plan this year, at API prices": "מכוסה בתוכנית שלכם השנה, במחירי API",
++    "Spent this month": "הוצא החודש",
++    "Spent in the last 7 days": "הוצא ב-7 הימים האחרונים",
++    "Spent this year": "הוצא השנה",
++    "the same days last month": "אותם ימים בחודש שעבר",
++    "the 7 days before": "7 הימים שלפני",
++    "the same days last year": "אותם ימים בשנה שעברה",
++    "Nothing used on this plan in this period.": "לא נעשה שימוש בתוכנית הזו בתקופה הזו.",
++    "Per conversation": "לפי שיחה",
++    "Input tokens": "טוקני קלט",
++    "Output tokens": "טוקני פלט",
++    "By model": "לפי מודל",
++    "Some models have no known price, so the totals leave them out.": "לחלק מהמודלים אין מחיר ידוע, ולכן הסכומים אינם כוללים אותם.",
++    "Plan limits": "מגבלות התוכנית",
++    "All services": "כל השירותים",
++    "A conversation counts in the period it was last used in, whole; this is not an invoice. Not every service reports its quota, and none is made up here.": "שיחה נספרת בתקופה שבה נעשה בה שימוש לאחרונה, כולה; זו אינה חשבונית. לא כל שירות מדווח על המכסה שלו, ואף אחת אינה מומצאת כאן.",
++    "Delete for good?": "למחוק לצמיתות?",
++    "Delete permanently": "מחיקה לצמיתות",
++    "Restoring brings back the history, attachments and snapshots. Deleting for good does not touch the files a conversation changed.": "שחזור מחזיר את ההיסטוריה, הקבצים המצורפים ותמונות-המצב. מחיקה לצמיתות אינה נוגעת בקבצים ששיחה שינתה.",
++    "Auto": "אוטומטי",
++    "Start at (tokens)": "התחלה ב- (טוקנים)",
++    "Headroom (tokens)": "מרווח ביטחון (טוקנים)",
++    "Keep recent (tokens)": "שמירת האחרונים (טוקנים)",
++    "Per-model overrides (JSON)": "עקיפות לפי מודל (JSON)",
++    "When to summarize": "מתי לסכם",
++    "Start at": "התחלה ב-",
++    "Tokens in context. Empty: the window, less the headroom": "טוקנים בהקשר. ריק: החלון, פחות מרווח הביטחון",
++    "Headroom": "מרווח ביטחון",
++    "Kept free for the model's reply": "נשמר פנוי לתשובת המודל",
++    "Keep recent": "שמירת האחרונים",
++    "The newest messages, kept word for word": "ההודעות החדשות ביותר, נשמרות מילה במילה",
++    "Per-model overrides": "עקיפות לפי מודל",
++    "Apply to": "החלה על",
++    "Context settings saved": "הגדרות ההקשר נשמרו",
++    "Defaults saved for new conversations": "ברירות המחדל נשמרו לשיחות חדשות",
++    "Summarize automatically": "סיכום אוטומטי",
++    "Off: the model manages its own context. On: older messages are summarized once the context fills up, and the original is archived.": "כבוי: המודל מנהל את ההקשר שלו. פעיל: הודעות ישנות מסוכמות כשההקשר מתמלא, והמקור נשמר בארכיון.",
++    "A summary loses detail and costs tokens of its own. A start above the window, less the headroom, is capped there.": "סיכום מאבד פרטים ועולה טוקנים משלו. התחלה מעל החלון, פחות מרווח הביטחון, מוגבלת לשם.",
++    "Back to Models": "חזרה למודלים",
++    "Ready": "מוכן",
++    "Needs you to sign in": "דורש התחברות",
++    "Needs an API key": "דורש מפתח API",
++    "No model is set up yet. Pick a service below to start.": "עדיין לא הוגדר מודל. בחרו שירות למטה כדי להתחיל.",
++    "Add connection": "הוספת חיבור",
++    "Your connections": "החיבורים שלכם",
++    "New conversations use this connection": "שיחות חדשות משתמשות בחיבור הזה",
++    "Key": "מפתח",
++    "Not needed for this service.": "לא נדרש עבור השירות הזה.",
++    "Signed in with your Copilot subscription.": "מחובר באמצעות המנוי שלכם ל-Copilot.",
++    "Requires the optional official SDK; uses your Copilot subscription.": "דורש את ה-SDK הרשמי האופציונלי; משתמש במנוי שלכם ל-Copilot.",
++    "Sign in with GitHub": "התחברות עם GitHub",
++    "Signed in with your ChatGPT plan.": "מחובר באמצעות תוכנית ChatGPT שלכם.",
++    "Sign in with your ChatGPT plan to use it.": "התחברו עם תוכנית ChatGPT שלכם כדי להשתמש בו.",
++    "Sign in with ChatGPT": "התחברות עם ChatGPT",
++    "Google Cloud sign-in": "התחברות ל-Google Cloud",
++    "Found on this computer.": "נמצא במחשב הזה.",
++    "Run `gcloud auth application-default login`, and install freehand-ai[vertex].": "הריצו `gcloud auth application-default login` והתקינו את freehand-ai[vertex].",
++    "Paste your API key": "הדביקו את מפתח ה-API שלכם",
++    "Save key": "שמירת המפתח",
++    "Key saved": "המפתח נשמר",
++    "From your environment.": "מהסביבה שלכם.",
++    "Saved on this computer.": "נשמר במחשב הזה.",
++    "Paste the key from your account with this service.": "הדביקו את המפתח מהחשבון שלכם בשירות הזה.",
++    "Service default": "ברירת המחדל של השירות",
++    "Other model…": "מודל אחר…",
++    "Model ID": "מזהה מודל",
++    "Model saved": "המודל נשמר",
++    "Model list": "רשימת מודלים",
++    "Filter models": "סינון מודלים",
++    "Add model ID": "הוספת מזהה מודל",
++    "Save list": "שמירת הרשימה",
++    "Model list saved": "רשימת המודלים נשמרה",
++    "Use the service's list": "שימוש ברשימת השירות",
++    "Saved list removed; pickers ask the service again": "הרשימה השמורה הוסרה; הבוחרים יפנו שוב לשירות",
++    "Tick the models to offer — up to 1000.": "סמנו את המודלים להצעה — עד 1000.",
++    "Each model ID is at most 1000 characters.": "מזהה מודל הוא עד 1000 תווים.",
++    "The list is too large to save.": "הרשימה גדולה מדי לשמירה.",
++    "No saved list to remove": "אין רשימה שמורה להסרה",
++    "not listed by the service": "לא מופיע ברשימת השירות",
++    "No saved list — pickers ask the service": "אין רשימה שמורה — הבוחרים פונים לשירות",
++    "Choose a model to start using this connection.": "בחרו מודל כדי להתחיל להשתמש בחיבור הזה.",
++    "Loading the models this service offers…": "טוען את המודלים שהשירות הזה מציע…",
++    "Choose Other model to type a model ID.": "בחרו 'מודל אחר' כדי להקליד מזהה מודל.",
++    "Pick one, or choose Other model to type one.": "בחרו אחד, או בחרו 'מודל אחר' כדי להקליד.",
++    "Thinking": "חשיבה",
++    "How hard the model thinks before it answers.": "כמה חזק המודל חושב לפני שהוא עונה.",
++    "Advanced settings": "הגדרות מתקדמות",
++    "Delete connection": "מחיקת החיבור",
++    "Delete connection?": "למחוק את החיבור?",
++    "Only this saved connection is removed. Existing conversations and saved keys are kept.": "רק החיבור השמור הזה יוסר. שיחות קיימות ומפתחות שמורים נשארים.",
++    "Add a connection": "הוספת חיבור",
++    "Choose the service you have an account with.": "בחרו את השירות שיש לכם בו חשבון.",
++    "Your Copilot subscription, official SDK": "המנוי שלכם ל-Copilot, SDK רשמי",
++    "Your ChatGPT plan, no key": "תוכנית ChatGPT שלכם, ללא מפתח",
++    "Runs on this computer": "רץ במחשב הזה",
++    "Any compatible endpoint": "כל נקודת קצה תואמת",
++    "Google Cloud sign-in, no key": "התחברות ל-Google Cloud, ללא מפתח",
++    "Other services": "שירותים אחרים",
++    "e.g. Work gateway": "למשל שער העבודה",
++    "How it is listed here.": "איך הוא מופיע כאן.",
++    "Address": "כתובת",
++    "The service's API address, usually ending in /v1.": "כתובת ה-API של השירות, בדרך כלל מסתיימת ב-/v1.",
++    "OpenAI compatible": "תואם OpenAI",
++    "Speaks": "שפה",
++    "Where it runs on this computer.": "היכן הוא רץ במחשב הזה.",
++    "Region": "אזור",
++    "Where your account's models are enabled, like us-east-1.": "היכן המודלים של החשבון שלכם מופעלים, למשל us-east-1.",
++    "Resource": "משאב",
++    "Your resource's name, as it appears in its endpoint address.": "שם המשאב שלכם, כפי שהוא מופיע בכתובת נקודת הקצה שלו.",
++    "Project": "פרויקט",
++    "Your Google Cloud project's ID, as `gcloud config get project` shows it.": "מזהה פרויקט Google Cloud שלכם, כפי ש-`gcloud config get project` מציג אותו.",
++    "Deployment": "פריסה",
++    "The name the model was given when it was deployed.": "השם שניתן למודל בעת הפריסה שלו.",
++    "Already on this computer; leave empty to use it.": "כבר נמצא במחשב הזה; השאירו ריק כדי להשתמש בו.",
++    "Found on this computer; requests are signed with it.": "נמצא במחשב הזה; הבקשות נחתמות בעזרתו.",
++    "Use for new conversations": "שימוש בשיחות חדשות",
++    "Enter the deployment's name.": "הזינו את שם הפריסה.",
++    "Enter the service's address.": "הזינו את כתובת השירות.",
++    "Connection added": "החיבור נוסף",
++    "Authorize with a GitHub device code. Requires freehand-ai[copilot].": "אשרו באמצעות קוד מכשיר של GitHub. דורש freehand-ai[copilot].",
++    "Opens ChatGPT in your browser to sign in.": "פותח את ChatGPT בדפדפן שלכם להתחברות.",
++    "Starting sign-in…": "מתחיל התחברות…",
++    "Open sign-in page": "פתיחת דף ההתחברות",
++    "Finish signing in in your browser.": "סיימו את ההתחברות בדפדפן.",
++    "Sign-in timed out. Try again.": "זמן ההתחברות פג. נסו שוב.",
++    "Shell environment policy": "מדיניות סביבת המעטפת",
++    "Which variables commands see (JSON)": "אילו משתנים הפקודות רואות (JSON)",
++    "The shell environment policy must be JSON.": "מדיניות סביבת המעטפת חייבת להיות JSON.",
++    "Saved for new conversations": "נשמר לשיחות חדשות",
++    "Commands and network": "פקודות ורשת",
++    "Command timeout": "זמן קצוב לפקודה",
++    "How long one shell command may run": "כמה זמן פקודת מעטפת אחת רשאית לרוץ",
++    "Request retries": "ניסיונות חוזרים לבקשות",
++    "When a request fails": "כשבקשה נכשלת",
++    "Reconnects": "חיבורים מחדש",
++    "When a reply's stream breaks": "כשזרם של תשובה נקטע",
++    "Silence before reconnecting": "שקט לפני חיבור מחדש",
++    "Retry wait budget": "תקציב המתנה לניסיון חוזר",
++    "Optional; excludes request time": "אופציונלי; אינו כולל זמן בקשה",
++    "Wait for the network": "להמתין לרשת",
++    "Keep retrying while the connection is down": "להמשיך לנסות כל עוד החיבור נפול",
++    "New conversations use these.": "שיחות חדשות משתמשות באלה.",
++    "Discard unsaved changes?": "לבטל שינויים שלא נשמרו?",
++    "The saved connection will not change.": "החיבור השמור לא ישתנה.",
++    "Discard changes": "ביטול השינויים",
++    "Key from environment": "מפתח מהסביבה",
++    "No key needed": "אין צורך במפתח",
++    "Sign in below": "התחברו למטה",
++    "Needs a key": "דרוש מפתח",
++    "New connection": "חיבור חדש",
++    "Not saved yet": "עדיין לא נשמר",
++    "Save or cancel your changes first.": "שמרו או בטלו קודם את השינויים.",
++    "Edit this connection": "עריכת החיבור הזה",
++    "Cancel changes": "ביטול השינויים",
++    "Automatic": "אוטומטי",
++    "No authentication": "ללא אימות",
++    "Leave empty to keep the saved key": "השאירו ריק כדי לשמור את המפתח השמור",
++    "Use Continue with ChatGPT in Accounts and keys below to sign in. Signing in and choosing a default connection are separate steps.": "השתמשו ב'המשך עם ChatGPT' תחת 'חשבונות ומפתחות' למטה כדי להתחבר. התחברות ובחירת חיבור ברירת מחדל הם שני שלבים נפרדים.",
++    "Any model ID the service offers; empty uses its default.": "כל מזהה מודל שהשירות מציע; ריק משתמש בברירת המחדל שלו.",
++    "Exact model ID. Custom IDs are welcome; empty uses the service default.": "מזהה המודל המדויק. מזהים מותאמים מתקבלים בברכה; ריק משתמש בברירת המחדל של השירות.",
++    "A level your model supports, such as low, medium or high.": "רמה שהמודל שלכם תומך בה, כמו low, medium או high.",
++    "Inherit connection": "ירושה מהחיבור",
++    "Unspecified (server default)": "לא מוגדר (ברירת המחדל של השרת)",
++    "Standard (default)": "רגיל (ברירת מחדל)",
++    "Priority (fast mode)": "עדיפות (מצב מהיר)",
++    "Automatic (auto)": "אוטומטי (auto)",
++    "Processing tier": "שכבת עיבוד",
++    "Unspecified sends no tier. Model and effort stay unchanged. Availability and pricing depend on the service; Priority/Fast can cost more. ChatGPT plan support is not confirmed. Applies to new conversations only.": "'לא מוגדר' אינו שולח שכבה. המודל והמאמץ נשארים ללא שינוי. הזמינות והתמחור תלויים בשירות; עדיפות/מהיר עלולים לעלות יותר. התמיכה בתוכנית ChatGPT אינה מאושרת. חל על שיחות חדשות בלבד.",
++    "How Freehand talks to the service": "איך Freehand מדבר עם השירות",
++    "Endpoint": "נקודת קצה",
++    "Empty: the service's own. OpenAI APIs usually include /v1.": "ריק: זו של השירות עצמו. ממשקי API של OpenAI כוללים בדרך כלל /v1.",
++    "Automatic prefers ChatGPT on OpenAI's own endpoint. Use API key for compatible services, or no authentication for a local server.": "'אוטומטי' מעדיף ChatGPT בנקודת הקצה של OpenAI עצמה. השתמשו במפתח API עבור שירותים תואמים, או ללא אימות עבור שרת מקומי.",
++    "Key variable": "משתנה המפתח",
++    "Environment first, then saved credentials. Use a separate variable for a custom service to avoid reusing another service's key.": "קודם הסביבה, ואז אישורים שמורים. השתמשו במשתנה נפרד עבור שירות מותאם כדי לא להשתמש שוב במפתח של שירות אחר.",
++    "From the environment variable": "ממשתנה הסביבה",
++    "Saved on this computer. Paste a new one to replace it.": "נשמר במחשב הזה. הדביקו חדש כדי להחליף אותו.",
++    "Needed before this connection can be used.": "נדרש לפני שאפשר להשתמש בחיבור הזה.",
++    "Optional replacement. Stored in auth.json, not config.json. A key from the environment takes priority.": "החלפה אופציונלית. נשמרת ב-auth.json, לא ב-config.json. מפתח מהסביבה מקבל עדיפות.",
++    "Remove saved key": "הסרת המפתח השמור",
++    "Applied when saving. Shared key variables affect other connections too; environment variables stay unchanged.": "יחול בעת השמירה. משתני מפתח משותפים משפיעים גם על חיבורים אחרים; משתני הסביבה נשארים ללא שינוי.",
++    "Tokens available for context. Your entry overrides the connection's catalog defaults.": "טוקנים זמינים להקשר. הערך שלכם עוקף את ברירות המחדל של הקטלוג של החיבור.",
++    "Maximum tokens per reply. ChatGPT sign-in ignores this setting.": "מספר הטוקנים המרבי לתשובה. התחברות ChatGPT מתעלמת מהגדרה זו.",
++    "Model limits filled in · Saved for this model only. Your entries are kept; service limits may differ.": "מגבלות המודל מולאו · נשמר עבור המודל הזה בלבד. הערכים שלכם נשמרים; מגבלות השירות עשויות להיות שונות.",
++    "This model inherits connection defaults. Empty output uses the runtime default.": "המודל הזה יורש את ברירות המחדל של החיבור. פלט ריק משתמש בברירת המחדל של זמן הריצה.",
++    "Your manual limits are kept. You can also set limits for individual models below.": "המגבלות הידניות שלכם נשמרות. אפשר גם להגדיר מגבלות למודלים בודדים למטה.",
++    "Could not read the local catalog. You can still enter limits manually.": "לא ניתן לקרוא את הקטלוג המקומי. עדיין אפשר להזין מגבלות ידנית.",
++    "No limits in the local catalog. Enter your service's limits, or leave empty for defaults.": "אין מגבלות בקטלוג המקומי. הזינו את המגבלות של השירות שלכם, או השאירו ריק לברירות מחדל.",
++    "Choose or type a model ID to fill limits from the local catalog. No network lookup is needed.": "בחרו או הקלידו מזהה מודל כדי למלא מגבלות מהקטלוג המקומי. אין צורך בחיפוש ברשת.",
++    "Gateway (JSON)": "שער (JSON)",
++    "Uses api_base, api_key_env, accounts and optional anthropic_api_base. Overrides the endpoint; routes by model name.": "משתמש ב-api_base, api_key_env, accounts ו-anthropic_api_base אופציונלי. עוקף את נקודת הקצה; מנתב לפי שם המודל.",
++    "Chat Completions only. For example: {\"temperature\": 0.7}. Not applied to Responses or Anthropic.": "Chat Completions בלבד. לדוגמה: {\"temperature\": 0.7}. אינו חל על Responses או Anthropic.",
++    "Settings for one model ID of this connection. Empty fields use the connection's own.": "הגדרות למזהה מודל אחד של החיבור הזה. שדות ריקים משתמשים באלה של החיבור.",
++    "Extra parameters (Chat only, JSON)": "פרמטרים נוספים (Chat בלבד, JSON)",
++    "Remove model override": "הסרת עקיפת המודל",
++    "Add model override": "הוספת עקיפת מודל",
++    "Choose a model…": "בחירת מודל…",
++    "From this saved connection. You can also type a custom ID below.": "מהחיבור השמור הזה. אפשר גם להקליד מזהה מותאם למטה.",
++    "Load models": "טעינת מודלים",
++    "Save connection changes before loading models.": "שמרו את שינויי החיבור לפני טעינת מודלים.",
++    "Save this connection before loading models.": "שמרו את החיבור הזה לפני טעינת מודלים.",
++    "No models listed. You can still enter a custom ID.": "לא הוצגו מודלים. עדיין אפשר להזין מזהה מותאם.",
++    "The selected model changed. Review its limits and save again.": "המודל שנבחר השתנה. עיינו במגבלות שלו ושמרו שוב.",
++    "Each override needs a unique model ID.": "לכל עקיפה נדרש מזהה מודל ייחודי.",
++    "Extra parameters must be valid JSON.": "הפרמטרים הנוספים חייבים להיות JSON תקין.",
++    "Use an uppercase key variable, such as CUSTOM_API_KEY.": "השתמשו בשם משתנה מפתח באותיות גדולות, כמו CUSTOM_API_KEY.",
++    "ChatGPT sign-in is only for the official OpenAI Responses endpoint.": "התחברות ChatGPT מיועדת רק לנקודת הקצה הרשמית של OpenAI Responses.",
++    "Defaults saved, but the key was not saved:": "ברירות המחדל נשמרו, אבל המפתח לא נשמר:",
++    "Connection saved": "החיבור נשמר",
++    "A known service, or any compatible endpoint.": "שירות מוכר, או כל נקודת קצה תואמת.",
++    "Endpoint and authentication": "נקודת קצה ואימות",
++    "Letters, digits and dashes": "אותיות, ספרות ומקפים",
++    "Write a skill": "כתיבת Skill",
++    "Review a skill before you save it: conversations follow it.": "עיינו ב-Skill לפני שתשמרו אותו: שיחות פועלות לפיו.",
++    "Your skills": "ה-Skills שלכם",
++    "Install…": "התקנה…",
++    "Import…": "ייבוא…",
++    "No skills yet. Write one, import a SKILL.md, or use Install… for a .zip or a GitHub repository.": "עדיין אין Skills. כתבו אחד, ייבאו SKILL.md, או השתמשו ב'התקנה…' עבור קובץ ‎.zip או מאגר GitHub.",
++    "System follows your computer's light or dark setting": "'מערכת' עוקבת אחר ההגדרה הבהירה או הכהה של המחשב שלכם",
++    "Room between lines of lists and messages": "מרווח בין שורות ברשימות ובהודעות",
++    "Of conversations and the message box": "בשיחות ובתיבת ההודעה",
++    "Of Freehand's own words; the model answers in yours": "של המילים של Freehand עצמו; המודל עונה בשלכם",
++    "Show or hide the sidebar": "הצגה או הסתרה של סרגל הצד",
++    "Choose, then press the new keys. Esc keeps this one.": "בחרו, ואז הקישו את המקשים החדשים. Esc שומר על הנוכחי.",
++    "Restore defaults": "שחזור ברירות המחדל",
++    "Diagnostics": "אבחון",
++    "The service's state for a bug report, without your files or keys": "מצב השירות לדיווח על באג, ללא הקבצים או המפתחות שלכם",
++    "The message box": "תיבת ההודעה",
++    "What you are writing is saved as you type": "מה שאתם כותבים נשמר תוך כדי הקלדה",
++    "Drafts saved": "הטיוטות נשמרו",
++    "Restart the service": "הפעלה מחדש של השירות",
++    "Running turns stop a restart. Terminals close; conversations and drafts are kept.": "תורות שרצים עוצרים את ההפעלה מחדש. טרמינלים נסגרים; שיחות וטיוטות נשמרות.",
++    "Updates": "עדכונים",
++    "Configuration": "תצורה",
++    "Valid": "תקינה",
++    "Invalid": "לא תקינה",
++    "Back up and reset…": "גיבוי ואיפוס…",
++    "Local service": "שירות מקומי",
++    "Status": "מצב",
++    "Healthy · idle": "תקין · במנוחה",
++    "Process": "תהליך",
++    "Available": "זמין",
++    "Not found": "לא נמצא",
++    "Storage": "אחסון",
++    "Help": "עזרה",
++    "Choose a project first.": "בחרו קודם פרויקט.",
++    "Hide the side panel": "הסתרת לוח הצד",
++    "Show the side panel: changes, files, Git, preview": "הצגת לוח הצד: שינויים, קבצים, Git, תצוגה מקדימה",
++    "Git actions…": "פעולות Git…",
++    "Project scripts…": "סקריפטים של הפרויקט…",
++    "Committed": "בוצע קומיט",
++    "Commit and push?": "לבצע קומיט ו-Push?",
++    "Commit & push": "קומיט ו-Push",
++    "Committed and pushed": "בוצעו קומיט ו-Push",
++    "with the GitHub CLI (gh)": "באמצעות GitHub CLI (‏gh)",
++    "on the repository's web page, where you write it": "בדף האינטרנט של המאגר, שם תכתבו אותה",
++    "Open a pull request?": "לפתוח Pull Request?",
++    "Pull request opened": "ה-Pull Request נפתח",
++    "Opened the pull request page": "נפתח דף ה-Pull Request",
++    "Push?": "לבצע Push?",
++    "Pushed": "בוצע Push",
++    "Pull?": "לבצע Pull?",
++    "Pulled": "בוצע Pull",
++    "Merge into the main folder?": "למזג לתיקייה הראשית?",
++    "Merge": "מיזוג",
++    "Commit all changes…": "קומיט לכל השינויים…",
++    "View pull request": "הצגת Pull Request",
++    "Create pull request…": "יצירת Pull Request…",
++    "Open the Git panel": "פתיחת לוח Git",
++    "Name (Dev server)": "שם (שרת פיתוח)",
++    "Run in new worktrees": "הרצה בעצי עבודה חדשים",
++    "Add a script": "הוספת סקריפט",
++    "Project scripts": "סקריפטים של הפרויקט",
++    "Commands you run often in this project. Run starts one in a terminal of the conversation's folder; nothing is sent to the model. They are kept in your Freehand settings, not in the repository.": "פקודות שאתם מריצים הרבה בפרויקט הזה. 'הרצה' מפעילה אחת בטרמינל של תיקיית השיחה; דבר אינו נשלח למודל. הן נשמרות בהגדרות Freehand שלכם, לא במאגר.",
++    "Scripts saved": "הסקריפטים נשמרו",
++    "New worktree": "עץ עבודה חדש",
++    "detached": "מנותק",
++    "worktree": "עץ עבודה",
++    "Use worktree": "שימוש בעץ עבודה",
++    "Choose a branch": "בחירת ענף",
++    "Search branches": "חיפוש ענפים",
++    "No branches match": "אין ענפים תואמים",
++    "No other branches": "אין ענפים אחרים",
++    "Where the conversation works": "היכן השיחה עובדת",
++    "Local": "מקומי",
++    "New worktree from another branch": "עץ עבודה חדש מענף אחר",
++    "changed": "שונה",
++    "New branch…": "ענף חדש…",
++    "New branch": "ענף חדש",
++    "Create": "יצירה",
++    "Close this terminal": "סגירת הטרמינל הזה",
++    "Exited": "יצא",
++    "A terminal belongs to a conversation. Send a first message, or create one.": "טרמינל שייך לשיחה. שלחו הודעה ראשונה, או צרו אחד.",
++    "Add GitHub MCP server": "הוספת שרת GitHub MCP",
++    "Add and test": "הוספה ובדיקה",
++    "Add from registry / repo": "הוספה ממאגר השרתים / מאגר קוד",
++    "Check it before you add it.": "בדקו אותו לפני שתוסיפו אותו.",
++    "Choose a .zip…": "בחירת קובץ .zip…",
++    "Choose a skill": "בחירת Skill",
++    "Copy code": "העתקת הקוד",
++    "Enter this code at github.com/login/device:": "הזינו את הקוד הזה בכתובת github.com/login/device:",
++    "Freehand will connect to:": "Freehand יתחבר אל:",
++    "Freehand will run:": "Freehand יריץ:",
++    "Get Git": "הורדת Git",
++    "Get gh": "הורדת gh",
++    "Git for Windows": "Git for Windows",
++    "Git set up": "Git הוגדר",
++    "GitHub CLI (gh)": "GitHub CLI (‏gh)",
++    "GitHub MCP server added": "שרת GitHub MCP נוסף",
++    "GitHub MCP server removed": "שרת GitHub MCP הוסר",
++    "GitHub URL of a skill": "כתובת GitHub של Skill",
++    "HTTP header": "כותרת HTTP",
++    "How to run it": "איך להריץ אותו",
++    "Install a skill from a .zip": "התקנת Skill מקובץ .zip",
++    "Install skills": "התקנת Skills",
++    "Install the GitHub CLI first.": "התקינו קודם את GitHub CLI.",
++    "Install with winget…": "התקנה באמצעות winget…",
++    "It did not finish.": "הפעולה לא הסתיימה.",
++    "It needs no settings.": "אין צורך בהגדרות.",
++    "Minimize to tray on close": "מזעור למגש המערכת בסגירה",
++    "Not signed in": "לא מחובר",
++    "Nothing found. Try other words, or paste the server's GitHub repository URL.": "לא נמצא דבר. נסו מילים אחרות, או הדביקו את כתובת המאגר של השרת ב-GitHub.",
++    "Nothing runs before you confirm the exact command.": "דבר אינו רץ עד שתאשרו את הפקודה המדויקת.",
++    "Open github.com/login/device": "פתיחת github.com/login/device",
++    "Reading…": "קורא…",
++    "Remove skill?": "להסיר את ה-Skill?",
++    "Replace skills?": "להחליף Skills?",
++    "Review and add…": "בדיקה והוספה…",
++    "Run with": "הרצה באמצעות",
++    "Search the MCP Registry": "חיפוש ב-MCP Registry",
++    "Search the MCP Registry, or paste a GitHub repository URL": "חיפוש ב-MCP Registry, או הדבקת כתובת מאגר GitHub",
++    "Searching…": "מחפש…",
++    "Server name": "שם השרת",
++    "Set up Git credentials": "הגדרת אישורי Git",
++    "Sign out of GitHub?": "להתנתק מ-GitHub?",
++    "Sign out…": "התנתקות…",
++    "The GitHub CLI, your GitHub sign-in, and GitHub's MCP server.": "GitHub CLI, ההתחברות שלכם ל-GitHub, ושרת ה-MCP של GitHub.",
++    "The file could not be read.": "לא ניתן היה לקרוא את הקובץ.",
++    "The model follows a skill's instructions: install only skills you trust.": "המודל פועל לפי ההוראות של Skill: התקינו רק Skills שאתם בוטחים בהם.",
++    "This server offers nothing Freehand can start.": "השרת הזה אינו מציע דבר ש-Freehand יכול להפעיל.",
++    "Use the GitHub CLI's token": "שימוש באסימון של GitHub CLI",
++    "Windows may ask for permission.": "ייתכן ש-Windows תבקש הרשאה.",
++    "Archives are limited to 40 MB.": "ארכיונים מוגבלים ל-40 MB.",
++    "Closing the window keeps Freehand in the tray": "סגירת החלון משאירה את Freehand פועל במגש המערכת",
++    "Closing the window quits Freehand": "סגירת החלון סוגרת את Freehand",
++    "Open the manual": "פתיחת המדריך",
++    "Freehand Manual": "מדריך Freehand",
++    "Also under Help (F1)": "גם תחת 'עזרה' (F1)",
++    "A short guide to Freehand and to this Windows build. It opens in its own window and works offline.": "מדריך קצר ל-Freehand ולגרסת Windows הזו. הוא נפתח בחלון משלו ופועל גם ללא אינטרנט.",
++    "Read": "קריאה",
++    "Window": "חלון",
++    "Checking…": "בודק…",
++    "Install with winget": "התקנה באמצעות winget",
++    "Not installed": "לא מותקן"
++  },
++  patterns: {
++    "^(?:The files could not be restored: )?Cannot restore files: nested Git repository at ([\\s\\S]+)\\. The checkpoint does not contain its files or history\\. No files were changed; checkpoints were kept\\. Restore other files individually or use Git for this repository\\.$": "לא ניתן לשחזר קבצים: מאגר Git מקונן ב-$1. נקודת הבדיקה אינה כוללת את הקבצים וההיסטוריה שלו. לא שונה אף קובץ ונקודות הבדיקה נשמרו. שחזרו קבצים אחרים בנפרד או השתמשו ב-Git עבור המאגר הזה.",
++    "^Read only · (.+)$": "לקריאה בלבד · $1",
++    "^Retrying in (\\d+)s$": "ניסיון חוזר בעוד $1 שנ׳",
++    "^Reconnecting (\\d+\\/\\d+)$": "מתחבר מחדש $1",
++    "^Retrying request (\\d+\\/\\d+)$": "ניסיון חוזר לבקשה $1",
++    "^Retrying empty reply (\\d+\\/\\d+)$": "ניסיון חוזר לתשובה ריקה $1",
++    "^Changes since “(.+)”$": "שינויים מאז “$1”",
++    "^(\\d+) files? · $": "$1 קבצים · ",
++    "^ since “(.+)”$": " מאז “$1”",
++    "^Worked for (.+)$": "עבד במשך $1",
++    "^(\\d+) commands?$": "$1 פקודות",
++    "^(\\d+) failed$": "$1 נכשלו",
++    "^(\\d+) stopped$": "$1 נעצרו",
++    "^Ran (\\d+) commands?$": "הורצו $1 פקודות",
++    "^· (\\d+) failed$": "· $1 נכשלו",
++    "^(\\d+) files? changed$": "$1 קבצים השתנו",
++    "^(\\d+) files?$": "$1 קבצים",
++    "^Show (\\d+) more$": "הצג עוד $1",
++    "^(\\d+)m$": "$1 דק׳",
++    "^(\\d+)h$": "$1 שע׳",
++    "^(.+)\\nEither way, commands run with your permissions: Freehand has no sandbox\\. Use a container for code you do not trust\\.$": "$1\nבכל מקרה, הפקודות רצות עם ההרשאות שלכם: ל-Freehand אין ארגז חול. השתמשו במכל (container) עבור קוד שאינכם בוטחים בו.",
++    "^“(.+)”\\nIt is moved to the trash folder in Freehand's home, not erased\\. The files it changed stay as they are\\.$": "“$1”\nהשיחה מועברת לתיקיית הפח של Freehand ואינה נמחקת. הקבצים ששינתה נשארים כפי שהם.",
++    "^(\\d+) files? restored$": "$1 קבצים שוחזרו",
++    "^Reverted (\\d+) files?$": "$1 קבצים הוחזרו",
++    "^Model: (.+), for this new session$": "מודל: $1, לשיחה החדשה הזו",
++    "^Model: (.+), from your next message$": "מודל: $1, מההודעה הבאה שלכם",
++    "^“(.+)” is done$": "“$1” הושלם",
++    "^Add to favorites \\((.+)\\)$": "הוספה למועדפים ($1)",
++    "^Remove from favorites \\((.+)\\)$": "הסרה מהמועדפים ($1)",
++    "^Hide the sidebar \\((.+)\\)$": "הסתרת סרגל הצד ($1)",
++    "^Show the sidebar \\((.+)\\)$": "הצגת סרגל הצד ($1)",
++    "^Sessions, projects and actions \\((.+)\\)$": "שיחות, פרויקטים ופעולות ($1)",
++    "^((?:OpenAI|Anthropic|OpenRouter|Google Gemini|DeepSeek|Moonshot Kimi|Alibaba Qwen|Z\\.ai GLM|Zhipu GLM|MiniMax|xAI|Groq|Mistral)(?: \\(CN\\))?) API key$": "מפתח API של $1",
++    "^More providers \\((\\d+)\\)…$": "ספקים נוספים ($1)…",
++    "^New sessions use the (.+) API at (.+)\\.$": "שיחות חדשות משתמשות ב-API של $1 בכתובת $2.",
++    "^New sessions use the (.+) API\\.$": "שיחות חדשות משתמשות ב-API של $1.",
++    "^No file has changed since “(.+)”\\.$": "אף קובץ לא השתנה מאז “$1”.",
++    "^\\$([\\d.,]+) estimated · (\\d+) sessions?$": "עלות משוערת $$$1 · $2 שיחות",
++    "^([\\d,]+) input tokens · ([\\d,]+) output tokens$": "$1 טוקני קלט · $2 טוקני פלט",
++    "^(.+) in managed workspaces · (.+) disk space available$": "$1 בסביבות עבודה מנוהלות · $2 שטח פנוי בדיסק",
++    "^(\\d+)% left$": "נותר $1%",
++    "^Resets in (.+)$": "מתאפס בעוד $1",
++    "^(\\d+)h limit$": "מגבלה של $1 שעות",
++    "^(\\d+)-day limit$": "מגבלה של $1 ימים",
++    "^Weekly limit$": "מגבלה שבועית",
++    "^(.+) · Through your gateway$": "$1 · דרך השער שלכם",
++    "^(.+) · The (.+) API, at (.+)$": "$1 · ה-API של $2, בכתובת $3",
++    "^(.+) · The (.+) API$": "$1 · ה-API של $2",
++    "^The (.+) API, through your gateway$": "ה-API של $1, דרך השער שלכם",
++    "^The (.+) API, at (.+)$": "ה-API של $1, בכתובת $2",
++    "^The (.+) API$": "ה-API של $1",
++    "^New conversation in (.+)$": "שיחה חדשה ב-$1",
++    "^New conversations will use (.+) with (.+)$": "שיחות חדשות ישתמשו ב-$1 עם $2",
++    "^Saved (.+) as (.+)'s default; new conversations will use (.+)$": "$1 נשמר כברירת המחדל של $2; שיחות חדשות ישתמשו ב-$3",
++    "^New conversations will use (.+)$": "שיחות חדשות ישתמשו ב-$1",
++    "^Paste ([A-Z][A-Z0-9_]*)…$": "הדביקו $1…",
++    "^(.+) saved; new conversations will use it$": "$1 נשמר; שיחות חדשות ישתמשו בו",
++    "^Remove (.+)\\?$": "להסיר את $1?",
++    "^(.+) removed$": "$1 הוסר",
++    "^(.+) added$": "$1 נוסף",
++    "^Put every file back as it was since “(.+)”$": "להחזיר כל קובץ למצבו מאז “$1”",
++    "^No file has changed since “(.+)”\\. What the model edits shows up here, to review before you keep it\\.$": "אף קובץ לא השתנה מאז “$1”. מה שהמודל עורך יופיע כאן, לבדיקה לפני שתשמרו אותו.",
++    "^(.+), given to the model at the start of every conversation$": "$1, נמסר למודל בתחילת כל שיחה",
++    "^Not written yet\\. Write (.+) and the model reads it at the start of every conversation\\.$": "עדיין לא נכתב. כתבו את $1 והמודל יקרא אותו בתחילת כל שיחה."
++  },
++};
+diff --git a/src/freehand/web/i18n.js b/src/freehand/web/i18n.js
+index ec9cf48..2e3d622 100644
+--- a/src/freehand/web/i18n.js
++++ b/src/freehand/web/i18n.js
+@@ -251,10 +251,19 @@
+     [/^(\d+) files? changed$/, "$1 个文件有改动"], [/^(\d+) files?$/, "$1 个文件"],
+     [/^Show (\d+) more$/, "再显示 $1 个"], [/^(\d+)m$/, "$1 分钟"], [/^(\d+)h$/, "$1 小时"],
+   ];
+-  const translate = (source) => {
++  // The unofficial Windows build adds Hebrew: i18n-he.js (loaded first) holds a table keyed by the same English text, and
++  // patterns like the Chinese ones. Only the chrome is translated, as with Chinese; the page is not laid out right to left.
++  const hebrew = window.freehandHebrew || { table: {}, patterns: {} };
++  let language = "en";
++  const translate = (source, lang = language) => {
+     const key = source.trim();
+-    if (zh[key]) return zh[key];
+-    for (const [re, to] of patterns) if (re.test(key)) return key.replace(re, to);
++    const he = lang === "he";
++    const table = he ? hebrew.table : zh;
++    if (Object.hasOwn(table, key) && table[key]) return table[key];
++    for (const [re, to] of patterns) {
++      const text = he ? hebrew.patterns[re.source] : to;
++      if (text && re.test(key)) return key.replace(re, text);
++    }
+     return null;
+   };
+   Object.assign(zh, { "No conversations yet": "还没有会话", "No sessions yet": "还没有会话", "High": "高",
+@@ -515,7 +524,7 @@
+       "尚未创建。写好 $1 后，模型会在每个会话开始时读取。"],
+   );
+   const originals = new WeakMap();
+-  let language = "en", scheduled = false;
++  let scheduled = false;
+   // the conversation itself is never translated, only the chrome around it (the welcome page, the folded work's
+   // summaries, the footers of replies)
+   const excluded = "#log .say,#log .you,#log .step,code,pre,.math,textarea,.file-name,.commit-row,"
+@@ -523,6 +532,8 @@
+   const roots = "#side,#head,#drawer,#dialog,dialog,.pop,#findbar,#dock,#notice,#toasts,.termdock,#log .welcome,"
+     + "#log details.work > summary,#log .turn > summary,#log .retry-status,#log .transport-warning,"
+     + "#log .foot,#log .ctx,#log .tag,#log .chip,#latest";
++  // text this file wrote itself, in either language (so a node still in Chinese is not taken for new English in Hebrew)
++  const ours = (value, source) => value === translate(source, "zh") || value === translate(source, "he");
+   function update() {
+     scheduled = false;
+     for (const root of document.querySelectorAll(roots)) {
+@@ -531,11 +542,14 @@
+         const node = walker.currentNode;
+         if (node.parentElement?.closest(excluded)) continue;
+         let source = originals.get(node) || node.nodeValue;
+-        if (node.nodeValue !== source && node.nodeValue !== translate(source)) source = node.nodeValue;
++        if (node.nodeValue !== source && !ours(node.nodeValue, source)) source = node.nodeValue;
+         const translated = translate(source);
+-        if (!translated) continue;
++        if (!translated) {                              // nothing in this language: put back what another one wrote
++          if (node.nodeValue !== source && ours(node.nodeValue, source)) node.nodeValue = source;
++          continue;
++        }
+         originals.set(node, source);
+-        const value = language === "zh" ? translated : source;
++        const value = language === "en" ? source : translated;
+         if (node.nodeValue !== value) node.nodeValue = value;
+       }
+       for (const node of root.querySelectorAll("[placeholder],[aria-label],[title]")) {
+@@ -545,12 +559,18 @@
+           const now = node.getAttribute(key);
+           let original = node.getAttribute(originalKey) || now;
+           // set anew by the page since (a tooltip that says what is current): that is the original now
+-          if (now !== null && now !== original && now !== translate(original)) original = now;
++          if (now !== null && now !== original && !ours(now, original)) original = now;
+           // a tooltip with a key in it ("Hide the sidebar (⌘B)") is found by pattern, as text is
+           const to = original === null ? null : translate(original);
+-          if (!to) { if (node.hasAttribute(originalKey)) node.removeAttribute(originalKey); continue; }
++          if (!to) {
++            if (node.hasAttribute(originalKey)) {
++              if (now !== original && ours(now, original)) node.setAttribute(key, original);
++              node.removeAttribute(originalKey);
++            }
++            continue;
++          }
+           node.setAttribute(originalKey, original);
+-          node.setAttribute(key, language === "zh" ? to : original);
++          node.setAttribute(key, language === "en" ? original : to);
+         }
+       }
+     }
+@@ -561,7 +581,8 @@
+   observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+   window.freehandLanguage = (value) => {
+     language = value;
+-    document.documentElement.lang = value === "zh" ? "zh-CN" : "en";
++    document.documentElement.lang = value === "zh" ? "zh-CN" : value === "he" ? "he" : "en";
+     update();
+   };
++  window.freehandI18n = { zh, patterns, hebrew, translate };
+ })();
+diff --git a/src/freehand/web/index.html b/src/freehand/web/index.html
+index c0000bd..0c9fb3e 100644
+--- a/src/freehand/web/index.html
++++ b/src/freehand/web/index.html
+@@ -140,6 +140,7 @@
+ <script src="/state.js"></script>
+ <script src="/app.js"></script>
+ <script src="/suggestions.js"></script>
++<script src="/i18n-he.js"></script>
+ <script src="/i18n.js"></script>
+ <script src="/workbench.js"></script>
+ <script src="/terminal.js"></script>
 diff --git a/src/freehand/web/workbench.css b/src/freehand/web/workbench.css
 index 7af9e1b..93451c9 100644
 --- a/src/freehand/web/workbench.css
@@ -3380,7 +4958,7 @@ index 7af9e1b..93451c9 100644
 +.wb-mcp-review p.warn { color: var(--amber); }
 +.workbench a.btn { text-decoration: none; display: inline-flex; align-items: center; }
 diff --git a/src/freehand/web/workbench.js b/src/freehand/web/workbench.js
-index e807de1..af53bdd 100644
+index e807de1..9a96e24 100644
 --- a/src/freehand/web/workbench.js
 +++ b/src/freehand/web/workbench.js
 @@ -25,7 +25,7 @@
@@ -3728,6 +5306,25 @@ index e807de1..af53bdd 100644
      },
      async appearance(body) {
        body.replaceChildren();
+@@ -2532,7 +2814,7 @@
+       const px = Math.min(22, Math.max(12, Number(prefs.size) || 14));
+       const sizes = [...new Set([12, 13, 14, 15, 16, 17, 18, 20, 22, px])].sort((a, b) => a - b);
+       const fontSize = select(sizes.map((n) => [String(n), `${n} px`]), String(px), (v) => change("size", Number(v)));
+-      const language = select([["en", "English"], ["zh", "简体中文"]], prefs.language, (v) => change("language", v));
++      const language = select([["en", "English"], ["zh", "简体中文"], ["he", "עברית"]], prefs.language, (v) => change("language", v));
+       font.setAttribute("aria-label", "Font"); fontSize.setAttribute("aria-label", "Font size");
+       language.setAttribute("aria-label", "Language");
+       body.append(el("h3", "", tr("Appearance", "外观")),
+@@ -2666,7 +2948,8 @@
+     }
+   }, true);
+   function applyAppearance() {
+-    document.documentElement.lang = prefs.language === "zh" ? "zh-CN" : "en";
++    document.documentElement.lang = prefs.language === "zh" ? "zh-CN" : prefs.language === "he" ? "he" : "en";
++    input.dir = "auto";                                // Hebrew (or English) text sets its own direction as it is typed
+     document.documentElement.dataset.density = prefs.density;
+     document.documentElement.dataset.font = prefs.font;
+     document.documentElement.style.setProperty("--user-font-size", `${prefs.size || 14}px`);
 diff --git a/src/freehand/workbench.py b/src/freehand/workbench.py
 index 3cdcaa6..c32115f 100644
 --- a/src/freehand/workbench.py
@@ -3969,6 +5566,120 @@ index 0000000..fda6c2c
 +    assert.equal(shown.title, "About Freehand");
 +    assert.deepEqual(opened, expected);
 +  }
++});
+diff --git a/tests/desktop_manual_windows.js b/tests/desktop_manual_windows.js
+new file mode 100644
+index 0000000..cc9090c
+--- /dev/null
++++ b/tests/desktop_manual_windows.js
+@@ -0,0 +1,108 @@
++// Help -> Freehand Manual (F1) and Settings -> Freehand Manual in the unofficial Windows build:
++// desktop/windows/manual.js and the offline viewer in desktop/windows/manual/.
++const assert = require("node:assert/strict");
++const fs = require("node:fs");
++const path = require("node:path");
++const { spawnSync } = require("node:child_process");
++const { test } = require("node:test");
++const { externalUrl, manualPayload, MANUAL_FILE, MANUAL_DIR } = require("../desktop/windows/manual.js");
++const lib = require("../desktop/windows/manual/viewer-lib.js");
++
++const read = (...p) => fs.readFileSync(path.join(__dirname, "..", ...p), "utf8");
++const manualText = fs.readFileSync(MANUAL_FILE, "utf8");
++
++test("only web and mail links leave the viewer", () => {
++  assert.equal(externalUrl("https://github.com/saharben/freehand-windows"), "https://github.com/saharben/freehand-windows");
++  assert.equal(externalUrl("mailto:someone@example.com"), "mailto:someone@example.com");
++  for (const bad of ["file:///C:/Windows/System32/cmd.exe", "javascript:alert(1)", "ms-msdt:/id", "#x", "", undefined, "not a url"]) {
++    assert.equal(externalUrl(bad), null, String(bad));
++  }
++});
++
++test("the theme is the app's own, or the system's when it follows the system", () => {
++  const fake = () => "# x";
++  assert.deepEqual(manualPayload(fake, "light", true), { markdown: "# x", theme: "light", followSystem: false });
++  assert.deepEqual(manualPayload(fake, "dark", false), { markdown: "# x", theme: "dark", followSystem: false });
++  assert.deepEqual(manualPayload(fake, "", true), { markdown: "# x", theme: "dark", followSystem: true });
++  assert.equal(manualPayload(() => { throw new Error("gone"); }, "", false).markdown, null);
++});
++
++test("heading ids match GitHub's, so every # link of the manual lands somewhere", () => {
++  assert.equal(lib.slug("2. The unofficial Windows build (saharben/freehand-windows)"),
++    "2-the-unofficial-windows-build-saharbenfreehand-windows");
++  const next = lib.slugger();
++  assert.deepEqual([next("Install"), next("Install"), next("Install")], ["install", "install-1", "install-2"]);
++  const next2 = lib.slugger();
++  const ids = new Set(manualText.split("\n").filter((l) => /^#{1,6} /.test(l) && !l.startsWith("```"))
++    .map((l) => next2(l.replace(/^#+\s+/, "").replace(/[*`]/g, ""))));
++  const anchors = [...manualText.matchAll(/\]\(#([^)]+)\)/g)].map((m) => m[1]);
++  assert.ok(anchors.length >= 4);
++  for (const anchor of anchors) assert.ok(ids.has(anchor), `no heading for #${anchor}`);
++  assert.deepEqual(["#a", "https://x.y", "http://x.y", "mailto:a@b.c", "file:///x", "javascript:1", "docs/a.md", "", null].map(lib.linkKind),
++    ["anchor", "external", "external", "external", "none", "none", "none", "none", "none"]);
++});
++
++test("the bundled manual is English, has its diagrams and the footer", () => {
++  assert.equal((manualText.match(/^```mermaid$/gm) || []).length >= 5, true);
++  assert.match(manualText, /Help → Freehand Manual/);
++  assert.match(manualText, /Unofficial build maintained by ADADP AI LTD; not affiliated with Microsoft\./);
++  assert.ok((manualText.match(/[\u0590-\u05ff]/g) || []).length <= 25, "the manual is English: Hebrew appears only as the language name");
++});
++
++test("Help -> Freehand Manual (F1) is a menu item of the Windows build and Settings has the same entry", () => {
++  const main = read("desktop", "main.js");
++  assert.match(main, /label: "Freehand Manual", accelerator: "F1", click: \(\) => openManual\(\)/);
++  assert.match(main, /\.\.\.\(WINDOWS \? \[\{ label: "Freehand Manual"/);          // Windows only
++  assert.match(main, /ipcMain\.handle\("open-manual"/);
++  assert.match(read("desktop", "preload.js"), /openManual: process\.platform === "win32" \? \(\) => ipcRenderer\.invoke\("open-manual"\)/);
++  const app = read("src", "freehand", "web", "app.js");
++  assert.match(app, /\["about", "About"\],\s*\["manual", "Freehand Manual"\]/);
++  assert.match(app, /SETTINGS_GROUPS = \{ mcp: "Tools", usage: "Data", about: "Freehand" \}/);   // under the Freehand group
++  assert.match(app, /desktop\.openManual\(\)/);
++  const builder = read("desktop", "electron-builder.win.js");
++  assert.match(builder, /"windows\/manual\.js"/);
++  assert.match(builder, /"windows\/manual\/\*\*\/\*"/);
++  assert.match(builder, /THIRD_PARTY_MANUAL_VIEWER\.txt/);
++});
++
++test("the viewer works offline: local scripts, a strict policy, no network address", () => {
++  const html = read("desktop", "windows", "manual", "viewer.html");
++  const csp = html.match(/Content-Security-Policy" content="([^"]+)"/)[1];
++  assert.match(csp, /default-src 'none'/);
++  assert.doesNotMatch(csp, /unsafe-eval|https?:|\*/);
++  assert.doesNotMatch(html, /(?:src|href)="https?:/);
++  for (const file of ["marked.umd.js", "purify.min.js", "mermaid.min.js"]) {
++    assert.ok(html.includes(`vendor/${file}`), file);
++    assert.ok(fs.statSync(path.join(MANUAL_DIR, "vendor", file)).size > 10000, `${file} is bundled`);
++  }
++  assert.ok(fs.existsSync(path.join(MANUAL_DIR, "vendor", "LICENSES.txt")));
++  const viewer = read("desktop", "windows", "manual", "viewer.js");
++  assert.match(viewer, /DOMPurify\.sanitize/);
++  assert.match(viewer, /securityLevel: "strict"/);
++  assert.match(viewer, /saharben\/adadp-kanban-roadmap[\s\S]*Copyright \(c\) 2026 ADADP AI LTD/);
++  assert.doesNotMatch(viewer, /https?:\/\/(?!github\.com)/);
++});
++
++test("the manual renders: sanitized, with every Mermaid block drawn as SVG, offline, in an Electron window", (t) => {
++  let electron;
++  try { electron = process.env.FREEHAND_TEST_ELECTRON || require(require.resolve("electron", { paths: [path.join(__dirname, "..", "desktop")] })); }
++  catch { return t.skip("Electron is not installed"); }
++  if (typeof electron !== "string") return t.skip("Electron is not installed");
++  const args = [path.join(__dirname, "helpers", "manual_selftest_main.js")];
++  if (process.platform === "linux") args.unshift("--no-sandbox");
++  const run = spawnSync(electron, args, { encoding: "utf8", timeout: 120000, env: { ...process.env, ELECTRON_ENABLE_LOGGING: "" } });
++  const line = (run.stdout || "").split("\n").find((l) => l.startsWith("RESULT "));
++  assert.ok(line, `the viewer did not report: ${run.stderr || run.stdout}`.slice(0, 600));
++  const { info, opened, remote } = JSON.parse(line.slice(7));
++  const diagrams = (manualText.match(/^```mermaid$/gm) || []).length;
++  assert.equal(info.svgs, diagrams);
++  assert.equal(info.errors, 0);
++  assert.ok(info.headings >= 4 && info.tables >= 5 && info.toc >= 10);
++  assert.equal(info.scripts, 0);
++  assert.equal(info.anchored, true);
++  assert.equal(info.theme, "dark");
++  assert.match(info.background, /^rgb\(15, 15, 17\)$/);
++  assert.equal(info.title, "Freehand: overview and manual");
++  assert.deepEqual(opened, ["https://github.com/saharben/freehand-windows"]);   // the web link went to the browser
++  assert.deepEqual(remote, []);                                                  // and nothing was fetched
 +});
 diff --git a/tests/desktop_tray_windows.js b/tests/desktop_tray_windows.js
 new file mode 100644
@@ -4269,6 +5980,54 @@ index 0000000..759549c
 +  }
 +  assert.ok(found.some((entry) => entry.file === "main.js"), "the audit must see the server start in main.js");
 +  for (const { file, call } of found) assert.match(call, /windowsHide:\s*true/, `${file}: ${call.slice(0, 80)}`);
++});
+diff --git a/tests/helpers/manual_selftest_main.js b/tests/helpers/manual_selftest_main.js
+new file mode 100644
+index 0000000..1a3633a
+--- /dev/null
++++ b/tests/helpers/manual_selftest_main.js
+@@ -0,0 +1,42 @@
++// Run by tests/desktop_manual_windows.js with Electron: opens the manual viewer exactly as Help -> Freehand Manual does
++// and reports what it drew, as one JSON line. Nothing is shown (the window is hidden) and nothing is fetched.
++const { app, BrowserWindow, ipcMain, shell, nativeTheme } = require("electron");
++const path = require("node:path");
++const opened = [];
++shell.openExternal = async (url) => { opened.push(url); };
++app.disableHardwareAcceleration();
++const THEME = process.env.MANUAL_THEME || "dark";
++const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
++app.whenReady().then(async () => {
++  const requests = [];
++  const { createManual } = require(path.join(__dirname, "..", "..", "desktop", "windows", "manual.js"));
++  const manual = createManual({ BrowserWindow, ipcMain, shell, nativeTheme, pageTheme: async () => THEME });
++  const win = await manual.open();
++  win.hide();
++  win.webContents.session.webRequest.onBeforeRequest((details, done) => { requests.push(details.url); done({}); });
++  let info = null;
++  for (let i = 0; i < 60 && !info; i++) {                       // the diagrams are drawn after the page loads
++    await sleep(500);
++    const ready = await win.webContents.executeJavaScript(
++      "document.querySelectorAll('div.mermaid svg').length + document.querySelectorAll('.diagram-error').length");
++    if (ready > 0 && await win.webContents.executeJavaScript("document.querySelectorAll('div.mermaid').length") === ready) {
++      info = await win.webContents.executeJavaScript(`(() => {
++        const main = document.getElementById("doc");
++        const first = main.querySelector('a[href^="#"]');
++        first.click();
++        const anchored = document.getElementById(decodeURIComponent(first.getAttribute("href").slice(1))) !== null;
++        const out = main.querySelector('a[href^="https://"]');
++        out.click();
++        return { svgs: document.querySelectorAll("div.mermaid svg").length, errors: document.querySelectorAll(".diagram-error").length,
++          headings: main.querySelectorAll("h2").length, tables: main.querySelectorAll("table").length,
++          toc: document.querySelectorAll("#toc a").length, theme: document.documentElement.dataset.theme,
++          title: document.title, anchored, scripts: main.querySelectorAll("script, iframe, form").length,
++          background: getComputedStyle(document.body).backgroundColor };
++      })()`);
++    }
++  }
++  await sleep(300);
++  const remote = requests.filter((url) => /^https?:/i.test(url));
++  console.log("RESULT " + JSON.stringify({ info, opened, remote }));
++  app.exit(info ? 0 : 1);
 +});
 diff --git a/tests/test_desktop_workbench.py b/tests/test_desktop_workbench.py
 index 38e7d6a..6fe2d20 100644
@@ -5572,86 +7331,138 @@ index 0000000..baee726
 +    assert oscompat._is_wsl_launcher(r"C:\Windows\System32\bash.exe")
 +    assert oscompat._is_wsl_launcher(r"C:\Users\sam\AppData\Local\Microsoft\WindowsApps\bash.exe")
 +    assert not oscompat._is_wsl_launcher(r"C:\Program Files\Git\bin\bash.exe")
-diff --git a/uv.lock b/uv.lock
-index ae44a1e..6dac872 100644
---- a/uv.lock
-+++ b/uv.lock
-@@ -3,13 +3,13 @@ revision = 5
- requires-python = ">=3.10"
- resolution-markers = [
-     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten'",
-+    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten'",
-     "python_full_version == '3.14.*' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten'",
-     "python_full_version >= '3.14' and platform_python_implementation == 'PyPy' and sys_platform == 'emscripten'",
--    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'emscripten'",
--    "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten'",
-     "python_full_version == '3.14.*' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten'",
-     "python_full_version >= '3.14' and platform_python_implementation == 'PyPy' and sys_platform != 'emscripten'",
--    "(python_full_version >= '3.11' and python_full_version < '3.14' and sys_platform != 'emscripten') or (python_full_version == '3.11.*' and sys_platform == 'emscripten')",
-+    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'emscripten'",
-+    "python_full_version == '3.11.*' or (python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform != 'emscripten')",
-     "python_full_version < '3.11'",
- ]
- 
-@@ -446,6 +446,7 @@ source = { editable = "." }
- dependencies = [
-     { name = "anthropic" },
-     { name = "prompt-toolkit" },
-+    { name = "pywinpty", marker = "sys_platform == 'win32'" },
-     { name = "rich" },
- ]
- 
-@@ -469,6 +470,7 @@ requires-dist = [
-     { name = "prompt-toolkit", specifier = ">=3.0.43" },
-     { name = "pyflakes", marker = "extra == 'dev'", specifier = ">=3" },
-     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
-+    { name = "pywinpty", marker = "sys_platform == 'win32'", specifier = ">=2.0.14" },
-     { name = "rich", specifier = ">=13.7" },
- ]
- provides-extras = ["dev", "copilot", "vertex"]
-@@ -814,11 +816,11 @@ version = "3.12"
- source = { registry = "https://pypi.org/simple" }
- resolution-markers = [
-     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten'",
--    "python_full_version == '3.14.*' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten'",
--    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'emscripten'",
-     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten'",
-+    "python_full_version == '3.14.*' and platform_python_implementation != 'PyPy' and sys_platform == 'emscripten'",
-     "python_full_version == '3.14.*' and platform_python_implementation != 'PyPy' and sys_platform != 'emscripten'",
--    "(python_full_version >= '3.11' and python_full_version < '3.14' and sys_platform != 'emscripten') or (python_full_version == '3.11.*' and sys_platform == 'emscripten')",
-+    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'emscripten'",
-+    "python_full_version == '3.11.*' or (python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform != 'emscripten')",
- ]
- sdist = { url = "https://files.pythonhosted.org/packages/cb/27/eeb9f307bf07060f3d9f9aa0fb8c15b01bdfded0a941e4b2719c7f94cacd/pycparser-3.12.tar.gz", hash = "sha256:f03387877eab82ce01bbdfd0ba7252ee55a90b1c708d5129e2ce915475cf1db6", size = 158785, upload-time = "2026-10-22T13:40:03.56Z" }
- wheels = [
-@@ -1035,6 +1037,30 @@ wheels = [
-     { url = "https://files.pythonhosted.org/packages/2f/a9/52b89563d154433d79b51ed1eb4842bf7334cb2696891a7fe135618853d7/python_dateutil-4.0.0-py3-none-any.whl", hash = "sha256:a5e246f79eb80475e691bf93862cead98decd8a498cf53ba0516fcdc0f50dc1c", size = 92853, upload-time = "2026-11-01T07:02:40.797Z" },
- ]
- 
-+[[package]]
-+name = "pywinpty"
-+version = "3.1.2"
-+source = { registry = "https://pypi.org/simple" }
-+sdist = { url = "https://files.pythonhosted.org/packages/0c/22/92b945dd2975275eb21e938524f265bc55a0f2c009de64c2cce6c7f1abc1/pywinpty-3.1.2.tar.gz", hash = "sha256:03e2d2abe7c0df64db354233c83479b2b43d9fdd1badceea994259ca3819b203", size = 38361, upload-time = "2026-10-28T22:48:55.321Z" }
-+wheels = [
-+    { url = "https://files.pythonhosted.org/packages/ef/f8/19ad3038bca2ffc0cc54b143a05542b873523ad4b249d7e52f753c9ef3be/pywinpty-3.1.2-cp310-cp310-win_amd64.whl", hash = "sha256:197cb43a5a1c6ed5836907fdcb3f008883386bcdaa05ae0cfdf4848b3624e237", size = 2110723, upload-time = "2026-10-28T22:54:38.837Z" },
-+    { url = "https://files.pythonhosted.org/packages/6d/0b/0272bfbcec4bf0242b66eb4118392c4c98b7a52ececb639ad79e1132fc58/pywinpty-3.1.2-cp310-cp310-win_arm64.whl", hash = "sha256:6b351d5853e0899179f1e82a53c5ebd0d6ea8dca023f1b7f7082f2837002018a", size = 833429, upload-time = "2026-10-28T22:52:34.676Z" },
-+    { url = "https://files.pythonhosted.org/packages/95/51/8888f89c6bfe07fd8be731d3de26a3ca52d06c7a5094168ff39f3e004637/pywinpty-3.1.2-cp311-cp311-win_amd64.whl", hash = "sha256:a58997fa8519694725dca4a297aa7bebada3675263742cfb12fbc5eb09d466e7", size = 2110672, upload-time = "2026-10-28T22:55:01.032Z" },
-+    { url = "https://files.pythonhosted.org/packages/51/1c/334a3a97c715bf5427e5c0ead0ff07d4d02d352c39aa1a7b5bd7122069c4/pywinpty-3.1.2-cp311-cp311-win_arm64.whl", hash = "sha256:0cd10bc1a08dbb92c8d951f042c93510394862e08a7d1e5d5a3514f798cfdb0e", size = 833463, upload-time = "2026-10-28T22:54:26.745Z" },
-+    { url = "https://files.pythonhosted.org/packages/ce/dd/e5ee2cc1295fc76ad8cd26ae4ec001358edbc9d4c4e7a465c136133d38cf/pywinpty-3.1.2-cp312-cp312-win_amd64.whl", hash = "sha256:220e30a8cccd7f0be3356d4e3e56fdcda2ae45edc1de526b440c4031fe9308da", size = 2107962, upload-time = "2026-10-28T22:54:17.103Z" },
-+    { url = "https://files.pythonhosted.org/packages/2e/69/5721b80a1963887e539dc60eb46ea2e0f5edd6adb268b5dfa7bd15be46c6/pywinpty-3.1.2-cp312-cp312-win_arm64.whl", hash = "sha256:50e6504a1d616542036221e3ae38363600b6839f958142c1950a661c938b3a1e", size = 831097, upload-time = "2026-10-28T22:53:35.606Z" },
-+    { url = "https://files.pythonhosted.org/packages/44/45/d6fbce17940d8ed00d59d5fb5add752996a17e8018914f69fffc8a23209b/pywinpty-3.1.2-cp313-cp313-win_amd64.whl", hash = "sha256:d968dc4300b497f048318387781ed9931dc0038815f25b4f642a1749448769cb", size = 2107365, upload-time = "2026-10-28T22:54:34.237Z" },
-+    { url = "https://files.pythonhosted.org/packages/db/86/94b3adadfea3304a8105ff8462024bfd9dd47af4915464ca4d25950773b1/pywinpty-3.1.2-cp313-cp313-win_arm64.whl", hash = "sha256:804e90d912ba17a246972209c6ae0358ef7c9fe958c2e5388183521113e9131e", size = 830592, upload-time = "2026-10-28T22:52:07.044Z" },
-+    { url = "https://files.pythonhosted.org/packages/0d/c6/c6c174b6ef198de4057ea6ec5a653ae42e7f1505d84f34dad824e833b066/pywinpty-3.1.2-cp314-cp314-win_amd64.whl", hash = "sha256:980af688956fe78c87882682732e6eea45aa0b8d10a9628812e95878264d5204", size = 2107056, upload-time = "2026-10-28T22:52:01.07Z" },
-+    { url = "https://files.pythonhosted.org/packages/41/69/01fb5ce4e563ff60d8093812a5e70a3234362b38f77edeb2f1d89057b73c/pywinpty-3.1.2-cp314-cp314-win_arm64.whl", hash = "sha256:81d83678211cc6f8cd2954e98a8a18d8e5de1e0666900a1df8da70f33572d34d", size = 830669, upload-time = "2026-10-28T22:50:42.715Z" },
-+    { url = "https://files.pythonhosted.org/packages/d6/f7/c6f81de3c60a93cb8357c4f86a5539d914539a46507f16b8abc3090d1aaa/pywinpty-3.1.2-cp314-cp314t-win_amd64.whl", hash = "sha256:fe0abcffd095642c78ba7c6abf4cc8129dce9568e97a1c9194eea23383d0de29", size = 2107220, upload-time = "2026-10-28T22:54:08.299Z" },
-+    { url = "https://files.pythonhosted.org/packages/a1/17/84bbe1a907417ae4971394f2ef48b62ac738f01e5bd61f0b0ba84838c37b/pywinpty-3.1.2-cp314-cp314t-win_arm64.whl", hash = "sha256:30235f396856fbc03c9bb181b4e27bf50f7b355e432e5731729063d920a09867", size = 830569, upload-time = "2026-10-28T22:52:56.057Z" },
-+    { url = "https://files.pythonhosted.org/packages/f7/f9/f1dee749c60f19cb4cfb89b5dac5b13ca9689091e8f13498d4d7649c30c8/pywinpty-3.1.2-cp315-cp315-win_amd64.whl", hash = "sha256:b8c47556fbf19595898dd75f45763072ff1160b080eefabeae8cc43c5acbd720", size = 2107342, upload-time = "2026-10-28T22:54:57.49Z" },
-+    { url = "https://files.pythonhosted.org/packages/83/fb/50e01614512e79abd5af65cc380d6d470062794a5ae4fb49fb683d661d09/pywinpty-3.1.2-cp315-cp315-win_arm64.whl", hash = "sha256:7af19f25e769f0c70f5920ce0964c508abdfe01e676cf05d5ed935848d8c782e", size = 830854, upload-time = "2026-10-28T22:54:06.899Z" },
-+    { url = "https://files.pythonhosted.org/packages/0a/37/76b4b8e9b1101659ba2363b80597309505a93238233ec101dc2b84488c8f/pywinpty-3.1.2-cp315-cp315t-win_amd64.whl", hash = "sha256:ed5c5ca288001590fbf1d5a52c6389f0f6ae7e4751bdc8b2f8f9c7249f266f9b", size = 2107530, upload-time = "2026-10-28T22:55:40.54Z" },
-+    { url = "https://files.pythonhosted.org/packages/15/62/f1109ffb61549598f519bdf802bf1b3123736d059940b192d1d088c68ede/pywinpty-3.1.2-cp315-cp315t-win_arm64.whl", hash = "sha256:0a40537712279ed74d5884b1af9037add1ed4b2e2339e9152268b582abad3a57", size = 830724, upload-time = "2026-10-28T22:56:12.712Z" },
-+]
+diff --git a/tests/web_hebrew.js b/tests/web_hebrew.js
+new file mode 100644
+index 0000000..cc0c52b
+--- /dev/null
++++ b/tests/web_hebrew.js
+@@ -0,0 +1,129 @@
++// Hebrew in Settings -> Appearance -> Language (the unofficial Windows build): src/freehand/web/i18n-he.js, looked up by i18n.js.
++// Checks that the table covers every English string the page translates into Chinese (and the labels the Windows build adds),
++// that product and technical names survive, and that switching the language to "he" and back renders.
++const assert = require("node:assert/strict");
++const fs = require("node:fs");
++const path = require("node:path");
++const vm = require("node:vm");
++const { test } = require("node:test");
 +
- [[package]]
- name = "requests"
- version = "2.34.2"
++const WEB = path.join(__dirname, "..", "src", "freehand", "web");
++const read = (name) => fs.readFileSync(path.join(WEB, name), "utf8");
++
++// labels added by the Windows build (Settings -> GitHub, MCP and Skills installers, tray, manual); they have no Chinese
++const WINDOWS_LABELS = ["Add GitHub MCP server", "Add and test", "Add from registry / repo", "Choose a .zip…", "Copy code",
++  "Get Git", "Get gh", "Install with winget…", "Install…", "Import…", "Minimize to tray on close", "Not signed in",
++  "Review and add…", "Run with", "Search the MCP Registry", "Server name", "Set up Git credentials", "Sign in with GitHub",
++  "Sign out…", "Open the manual", "Freehand Manual", "Also under Help (F1)", "Remove skill?", "Replace skills?",
++  "Install skills", "Install a skill from a .zip", "GitHub CLI (gh)", "Git for Windows", "HTTP header",
++  "Closing the window quits Freehand", "Closing the window keeps Freehand in the tray", "Reading…", "Searching…"];
++const NOT_UI = new Set(["en", "zh", "he"]);
++
++// every "English", "中文" pair the web scripts write (tr(en, zh), arrays of labels) plus the Chinese table's own keys
++const lit = String.raw`"(?:[^"\\\n]|\\.)*"`;
++const joined = String.raw`(?:\s*\+\s*` + lit + `)*`;
++const unq = (s) => s.match(new RegExp(lit, "g")).map((p) => JSON.parse(p)).join("");
++function corpus(zhKeys) {
++  const found = new Set(zhKeys);
++  const pair = new RegExp(`(${lit}${joined})\\s*,\\s*(${lit}${joined})`, "g");
++  for (const file of fs.readdirSync(WEB).filter((n) => n.endsWith(".js") && n !== "i18n.js" && n !== "i18n-he.js")) {
++    const text = read(file);
++    let m;
++    while ((m = pair.exec(text))) {
++      let en, zh;
++      try { en = unq(m[1]); zh = unq(m[2]); } catch { continue; }
++      if (/[\u4e00-\u9fff]/.test(zh) && !/[\u4e00-\u9fff]/.test(en)) found.add(en.trim());
++    }
++  }
++  for (const label of WINDOWS_LABELS) found.add(label);
++  return [...found].filter((s) => /[A-Za-z]/.test(s) && !NOT_UI.has(s));
++}
++
++// a page of text nodes and attributes, just enough for i18n.js to walk
++function load(withHebrew = true) {
++  const nodes = [], attributed = [];
++  const textNode = (value) => { const n = { nodeValue: value, parentElement: { closest: () => null } }; nodes.push(n); return n; };
++  const element = (attrs) => {
++    const el = { attrs: { ...attrs }, closest: () => null, getAttribute: (k) => (k in el.attrs ? el.attrs[k] : null),
++      setAttribute: (k, v) => { el.attrs[k] = String(v); }, hasAttribute: (k) => k in el.attrs,
++      removeAttribute: (k) => { delete el.attrs[k]; } };
++    attributed.push(el); return el;
++  };
++  const root = { querySelectorAll: () => attributed };
++  const documentElement = { lang: "en" };
++  const document = { body: {}, documentElement, querySelectorAll: () => [root],
++    createTreeWalker: () => { let i = -1; return { get currentNode() { return nodes[i]; }, nextNode: () => ++i < nodes.length }; } };
++  const ctx = { document, MutationObserver: class { observe() {} }, NodeFilter: { SHOW_TEXT: 4 },
++    requestAnimationFrame: (f) => f(), console };
++  ctx.window = ctx;
++  vm.createContext(ctx);
++  if (withHebrew) vm.runInContext(read("i18n-he.js"), ctx);
++  vm.runInContext(read("i18n.js"), ctx);
++  return { ctx, textNode, element, documentElement };
++}
++
++test("the Hebrew table covers every string the page translates", () => {
++  const { ctx } = load();
++  const zhKeys = Object.keys(ctx.freehandI18n.zh);
++  const all = corpus(zhKeys);
++  const table = ctx.freehandHebrew.table;
++  const missing = all.filter((s) => !(table[s] && table[s].trim()));
++  const coverage = 100 * (all.length - missing.length) / all.length;
++  console.log(`# Hebrew coverage: ${all.length - missing.length}/${all.length} strings = ${coverage.toFixed(1)}%`);
++  assert.ok(all.length > 900, `expected the whole corpus, found ${all.length}`);
++  assert.deepEqual(missing, []);
++  assert.ok(coverage >= 99.9);
++});
++
++test("every pattern of the Chinese table has a Hebrew one with the same captures", () => {
++  const { ctx } = load();
++  const { patterns } = ctx.freehandI18n;
++  assert.ok(patterns.length >= 60);
++  for (const [re, zh] of patterns) {
++    const he = ctx.freehandHebrew.patterns[re.source];
++    assert.ok(he, `no Hebrew for ${re.source}`);
++    const refs = (t) => [...new Set(t.match(/\$\d/g) || [])].sort().join();
++    assert.equal(refs(he), refs(zh), re.source);
++  }
++});
++
++test("product and technical names stay in English", () => {
++  const { ctx } = load();
++  const names = ["Freehand", "MCP", "GitHub", "Git", "gh", "SKILL.md", "AGENTS.md", "auth.json", "config.json", "freehand mcp",
++    "freehand web", "Skills", "Skill", "OpenAI", "Anthropic", "Claude", "ChatGPT", "Copilot", "Codex"];
++  const errors = [];
++  for (const [en, he] of Object.entries(ctx.freehandHebrew.table)) {
++    for (const name of names) {
++      if (new RegExp(`(?<![\\w.])${name.replace(/[.]/g, "\\.")}(?![\\w])`).test(en) && !he.includes(name)) errors.push(`${name}: ${en}`);
++    }
++    assert.equal((en.match(/`/g) || []).length, (he.match(/`/g) || []).length, en);
++  }
++  assert.deepEqual(errors, []);
++});
++
++test("Settings -> Appearance -> Language offers Hebrew and the page sets lang=he", () => {
++  const workbench = read("workbench.js");
++  assert.match(workbench, /\["he", "עברית"\]/);
++  assert.match(workbench, /prefs\.language === "he" \? "he"/);
++  assert.match(read("index.html"), /<script src="\/i18n-he\.js"><\/script>\s*<script src="\/i18n\.js">/);
++});
++
++test("switching to Hebrew renders the table and patterns, and back restores English", () => {
++  const { ctx, textNode, element, documentElement } = load();
++  const nodes = ["Settings", "Skills", "Add GitHub MCP server", "Retrying in 5s", "Not in the table at all"].map(textNode);
++  const input = element({ placeholder: "Ask anything, or describe a task" });
++  ctx.freehandLanguage("he");
++  assert.equal(documentElement.lang, "he");
++  assert.deepEqual(nodes.map((n) => n.nodeValue), ["הגדרות", "Skills", "הוספת שרת GitHub MCP", "ניסיון חוזר בעוד 5 שנ׳",
++    "Not in the table at all"]);
++  assert.equal(input.attrs.placeholder, "שאלו כל דבר, או תארו משימה");
++  ctx.freehandLanguage("zh");                       // straight from Hebrew to Chinese: no Hebrew left behind
++  assert.equal(nodes[0].nodeValue, "设置");
++  ctx.freehandLanguage("he");
++  assert.equal(nodes[0].nodeValue, "הגדרות");
++  ctx.freehandLanguage("en");
++  assert.equal(documentElement.lang, "en");
++  assert.deepEqual(nodes.map((n) => n.nodeValue), ["Settings", "Skills", "Add GitHub MCP server", "Retrying in 5s",
++    "Not in the table at all"]);
++  assert.equal(input.attrs.placeholder, "Ask anything, or describe a task");
++});
