@@ -6872,7 +6872,7 @@ index 0000000..f6e05a5
 +    os.close(r)
 diff --git a/tests/test_windows_extras.py b/tests/test_windows_extras.py
 new file mode 100644
-index 0000000..eea0f97
+index 0000000..a18a495
 --- /dev/null
 +++ b/tests/test_windows_extras.py
 @@ -0,0 +1,603 @@
@@ -7434,8 +7434,8 @@ index 0000000..eea0f97
 +def test_the_desktop_app_starts_the_server_without_a_console_and_has_about_under_help():
 +    main = (ROOT / "desktop" / "main.js").read_text(encoding="utf-8")
 +    assert "windowsHide: true, detached: true" in main
-+    help_menu = main[main.index('{ label: "Help", submenu: ['):]
-+    assert 'label: "About Freehand"' in help_menu[:help_menu.index("] },")]
++    help_menu = main[main.index('{ label: t("Help"), submenu: ['):]
++    assert 'label: t("About Freehand")' in help_menu[:help_menu.index("] },")]
 +    win = (ROOT / "desktop" / "electron-builder.win.js").read_text(encoding="utf-8")
 +    assert '"windows/about.js"' in win and "THIRD_PARTY_NOTICES.txt" in win
 +
