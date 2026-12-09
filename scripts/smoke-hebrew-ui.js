@@ -92,11 +92,11 @@ const HEBREW = "/[\\u0590-\\u05ff]/";
     }
     const facts = await view.evaluate(`({ lang: document.documentElement.lang, dir: document.getElementById("doc").dir,
       h1: document.querySelector("main h1")?.textContent || "", toc: document.querySelectorAll("#toc a").length,
-      preDir: getComputedStyle(document.querySelector("main pre")).direction,
+      preDir: getComputedStyle(document.querySelector("main code")).direction,
       diagramDir: getComputedStyle(document.querySelector("div.mermaid")).direction,
       tocTitle: document.querySelector(".toc-title").textContent, scripts: document.querySelectorAll("main script, main iframe").length })`);
     check("the Hebrew manual is shown (lang=he, right to left)", facts.lang === "he" && facts.dir === "rtl" && new RegExp(HEBREW.slice(1, -1)).test(facts.h1), JSON.stringify(facts));
-    check("code blocks and diagrams stay left to right", facts.preDir === "ltr" && facts.diagramDir === "ltr", `${facts.preDir}, ${facts.diagramDir}`);
+    check("code and diagrams stay left to right", facts.preDir === "ltr" && facts.diagramDir === "ltr", `${facts.preDir}, ${facts.diagramDir}`);
     check("every Mermaid diagram of the Hebrew manual was drawn", total >= 5 && svgs === total && errors === 0, `${svgs}/${total}`);
     check("the Contents list and nothing active", facts.toc >= 10 && facts.scripts === 0, String(facts.toc));
     await shot(view, "hebrew-manual-top.png");
