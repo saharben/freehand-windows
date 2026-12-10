@@ -1104,7 +1104,7 @@ index a32b933..201d0aa 100644
  [project.urls]
  Homepage = "https://github.com/microsoft/FreeHand"
 diff --git a/src/freehand/acp.py b/src/freehand/acp.py
-index e6412e4..d593062 100644
+index e6412e4..f7805b6 100644
 --- a/src/freehand/acp.py
 +++ b/src/freehand/acp.py
 @@ -18,6 +18,7 @@ from pathlib import Path
@@ -1174,7 +1174,7 @@ index e6412e4..d593062 100644
                          try:
                              data = data[os.write(fd, data):]
                          except BlockingIOError:
-@@ -417,10 +448,33 @@ class Stdio:
+@@ -417,9 +448,29 @@ class Stdio:
          except OSError:
              pass
          finally:
@@ -1202,13 +1202,9 @@ index e6412e4..d593062 100644
 +
 +
  def run(overrides: dict[str, Any] | None = None) -> int:
-+    if os.environ.get("FREEHAND_ACP_DEBUG") == "1":          # for tests: where every thread is, on stderr, if it hangs
-+        import faulthandler
-+        faulthandler.dump_traceback_later(8, repeat=True, file=sys.stderr)
      wire = Stdio()
      server = Server(wire.send, overrides)
-     buffer = b""
-@@ -432,10 +486,23 @@ def run(overrides: dict[str, Any] | None = None) -> int:
+@@ -432,10 +483,23 @@ def run(overrides: dict[str, Any] | None = None) -> int:
      signal.signal(signal.SIGTERM, stop)
      try:
          fd = sys.stdin.fileno()
@@ -3905,7 +3901,7 @@ index 0000000..bfde82b
 +        raise SkillError("Invalid skill folder.")
 +    shutil.rmtree(path)
 diff --git a/src/freehand/snapshots.py b/src/freehand/snapshots.py
-index b2558c6..de80a80 100644
+index b2558c6..cffc522 100644
 --- a/src/freehand/snapshots.py
 +++ b/src/freehand/snapshots.py
 @@ -24,6 +24,8 @@ import time
@@ -3934,7 +3930,7 @@ index b2558c6..de80a80 100644
                      [*GIT, *case, f"--git-dir={self.git_dir}", f"--work-tree={self.workdir}", *IDENTITY, *args],
                      cwd=self.workdir, capture_output=True, encoding="utf-8", errors="replace", timeout=TIMEOUT_S,
 -                    env=env)
-+                    env=env, **oscompat.hidden())
++                    env=env, stdin=subprocess.DEVNULL, **oscompat.hidden())
              except FileNotFoundError:
                  self._permanent_disabled = True
                  raise SnapshotError("git is not installed") from None
@@ -3943,7 +3939,7 @@ index b2558c6..de80a80 100644
          try:
              out = subprocess.run([*GIT, "rev-parse", "--git-common-dir"], cwd=self.workdir, capture_output=True,
 -                                 text=True, timeout=TIMEOUT_S, env=env)
-+                                 text=True, timeout=TIMEOUT_S, env=env, **oscompat.hidden())
++                                 text=True, timeout=TIMEOUT_S, env=env, stdin=subprocess.DEVNULL, **oscompat.hidden())
          except (OSError, subprocess.SubprocessError):
              return
          common = out.stdout.strip() if out.returncode == 0 else ""
@@ -3953,7 +3949,7 @@ index b2558c6..de80a80 100644
              return subprocess.run([*GIT, "rev-parse", "--verify", "-q", "HEAD"], cwd=self.workdir / path,
 -                                  capture_output=True, timeout=TIMEOUT_S, env=env).returncode == 0
 +                                  capture_output=True, timeout=TIMEOUT_S, env=env,
-+                                  **oscompat.hidden()).returncode == 0
++                                  stdin=subprocess.DEVNULL, **oscompat.hidden()).returncode == 0
          except (OSError, subprocess.SubprocessError):
              return False
  
@@ -3962,7 +3958,7 @@ index b2558c6..de80a80 100644
          env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
          out = subprocess.run([*GIT, f"--git-dir={self.git_dir}", "cat-file", "blob", oid], capture_output=True,
 -                             timeout=TIMEOUT_S, env=env)
-+                             timeout=TIMEOUT_S, env=env, **oscompat.hidden())
++                             timeout=TIMEOUT_S, env=env, stdin=subprocess.DEVNULL, **oscompat.hidden())
          if out.returncode != 0:
              raise SnapshotError(out.stderr.decode("utf-8", "replace").strip()[:500])
          return out.stdout
@@ -3972,7 +3968,7 @@ index b2558c6..de80a80 100644
              try:
 -                out = subprocess.run([*GIT, "merge-file", "-p", *names], capture_output=True, timeout=TIMEOUT_S)
 +                out = subprocess.run([*GIT, "merge-file", "-p", *names], capture_output=True, timeout=TIMEOUT_S,
-+                                     **oscompat.hidden())
++                                     stdin=subprocess.DEVNULL, **oscompat.hidden())
              except (OSError, subprocess.SubprocessError):
                  return None
          return out.stdout if out.returncode == 0 else None
@@ -6933,7 +6929,7 @@ index 0000000..1661005
 +    finally:
 +        kernel.CloseHandle(ctypes.c_void_p(handle))
 diff --git a/tests/test_acp.py b/tests/test_acp.py
-index 7f71b24..64e7470 100644
+index 7f71b24..d013907 100644
 --- a/tests/test_acp.py
 +++ b/tests/test_acp.py
 @@ -11,6 +11,7 @@ import time
@@ -6944,34 +6940,7 @@ index 7f71b24..64e7470 100644
  from fakes import FakeResponses, call, say
  from freehand import session
  
-@@ -20,6 +21,7 @@ class Peer:
-         env = {k: v for k, v in os.environ.items()
-                if not any(s in k for s in ("TOKEN", "API_KEY", "SECRET", "FREEHAND_SESSION"))}
-         env["ACP_TEST_KEY"] = "offline-test"
-+        env["FREEHAND_ACP_DEBUG"] = "1"
-         self.proc = subprocess.Popen([sys.executable, "-m", "freehand", "acp"], env=env,
-                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-         self.inbox = queue.Queue()
-@@ -47,7 +49,17 @@ class Peer:
-     def until(self, predicate, timeout=15):
-         deadline = time.monotonic() + timeout
-         while time.monotonic() < deadline:
--            msg = self.inbox.get(timeout=max(.01, deadline - time.monotonic()))
-+            try:
-+                msg = self.inbox.get(timeout=max(.01, deadline - time.monotonic()))
-+            except queue.Empty:
-+                import faulthandler
-+                faulthandler.dump_traceback(file=sys.stderr, all_threads=True)   # debug: this test process
-+                try:
-+                    self.proc.kill()
-+                    err = self.proc.stderr.read().decode(errors="replace")
-+                except Exception:
-+                    err = ""
-+                raise AssertionError("ACP response did not arrive; child stderr:\n" + err[-6000:])
-             self.seen.append(msg)
-             assert not msg.get("invalid_stdout"), msg
-             assert not msg.get("eof"), self.proc.stderr.read().decode()
-@@ -154,7 +166,9 @@ def test_prompt_bash_stream_and_reload(peers, tmp_path):
+@@ -154,7 +155,9 @@ def test_prompt_bash_stream_and_reload(peers, tmp_path):
  
  
  def test_cancel_running_command_and_continue(peers, tmp_path):
@@ -6982,7 +6951,7 @@ index 7f71b24..64e7470 100644
      srv = FakeResponses([[call("bash", 1, command=command)], [say("Again")]])
      configure(srv)
      try:
-@@ -167,13 +181,17 @@ def test_cancel_running_command_and_continue(peers, tmp_path):
+@@ -167,13 +170,17 @@ def test_cancel_running_command_and_continue(peers, tmp_path):
                                   for c in m.get("params", {}).get("update", {}).get("content", [])
                                   if isinstance(c, dict)))
          pid = int((tmp_path / "command.pid").read_text())
@@ -7003,7 +6972,7 @@ index 7f71b24..64e7470 100644
          assert not (tmp_path / "should-not-exist").exists()
          assert peer.response(peer.prompt(sid, "continue"))["result"]["stopReason"] == "end_turn"
      finally:
-@@ -350,7 +368,7 @@ def test_eof_during_a_command_stops_it(peers, tmp_path):
+@@ -350,7 +357,7 @@ def test_eof_during_a_command_stops_it(peers, tmp_path):
  def test_two_prompts_run_concurrently_with_distinct_cwds_and_mcp(peers, tmp_path):
      from test_acp_mcp import http_server
      barrier = threading.Barrier(2)
@@ -7012,7 +6981,7 @@ index 7f71b24..64e7470 100644
  
      def first(_):
          barrier.wait(4)
-@@ -378,7 +396,7 @@ def test_two_prompts_run_concurrently_with_distinct_cwds_and_mcp(peers, tmp_path
+@@ -378,7 +385,7 @@ def test_two_prompts_run_concurrently_with_distinct_cwds_and_mcp(peers, tmp_path
                  output = next(i["output"] for i in provider.requests[1]["input"]
                                if i.get("type") == "function_call_output")
                  assert word in output
@@ -7021,7 +6990,7 @@ index 7f71b24..64e7470 100644
              assert {m["params"]["sessionId"] for m in peer.seen if m.get("method") == "session/update"} == {sid1, sid2}
      finally:
          left.close()
-@@ -449,8 +467,9 @@ def test_a_client_that_does_not_read_stdout_cannot_hold_the_agent_open():
+@@ -449,8 +456,9 @@ def test_a_client_that_does_not_read_stdout_cannot_hold_the_agent_open():
  
  
  def test_a_prompt_another_process_took_first_is_reported_as_not_sent(tmp_path):
