@@ -1104,7 +1104,7 @@ index a32b933..201d0aa 100644
  [project.urls]
  Homepage = "https://github.com/microsoft/FreeHand"
 diff --git a/src/freehand/acp.py b/src/freehand/acp.py
-index e6412e4..88cdcc2 100644
+index e6412e4..d593062 100644
 --- a/src/freehand/acp.py
 +++ b/src/freehand/acp.py
 @@ -18,6 +18,7 @@ from pathlib import Path
@@ -1204,7 +1204,7 @@ index e6412e4..88cdcc2 100644
  def run(overrides: dict[str, Any] | None = None) -> int:
 +    if os.environ.get("FREEHAND_ACP_DEBUG") == "1":          # for tests: where every thread is, on stderr, if it hangs
 +        import faulthandler
-+        faulthandler.dump_traceback_later(30, repeat=False, file=sys.stderr)
++        faulthandler.dump_traceback_later(8, repeat=True, file=sys.stderr)
      wire = Stdio()
      server = Server(wire.send, overrides)
      buffer = b""
