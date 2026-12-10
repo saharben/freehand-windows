@@ -1,6 +1,6 @@
 # Freehand: overview and manual
 
-This manual has four parts: what Freehand is, what the unofficial Windows build adds, a few recommended workflows, and short troubleshooting notes. It describes upstream FreeHand v0.1.4 and the unofficial Windows build 0.1.4-win.2. A Hebrew version of this manual, [FREEHAND-MANUAL.he.md](FREEHAND-MANUAL.he.md), opens in the app when the language is Hebrew.
+This manual has four parts: what Freehand is, what the unofficial Windows build adds, a few recommended workflows, and short troubleshooting notes. It describes upstream FreeHand v0.1.4 and the unofficial Windows build 0.1.5-win.1. A Hebrew version of this manual, [FREEHAND-MANUAL.he.md](FREEHAND-MANUAL.he.md), opens in the app when the language is Hebrew.
 
 ## Contents
 
@@ -183,6 +183,7 @@ A release is named `<upstream version>-win.<n>` and tagged `v<version>`. For exa
 | 0.1.3-win.4 | 9 Dec 2026 | **Help → Freehand Manual** (`F1`) and Settings → **Freehand Manual**: this manual in an offline viewer with diagrams. Hebrew (עברית) in Settings → Appearance → Language |
 | 0.1.4-win.1 | 9 Dec 2026 | Based on FreeHand v0.1.4: the token-in-cookie security fix, math and image preview, undo that keeps your edits. The Windows patch is ported to its bundled-CLI MCP workers; `freehand acp` is not available yet |
 | 0.1.4-win.2 | 9 Dec 2026 | `freehand acp` (ACP sessions) works on Windows. Hebrew now covers the desktop menus, tray, dialogs and About window, 138 more interface strings, and a Hebrew manual (right to left in the viewer) |
+| 0.1.5-win.1 | 10 Dec 2026 | Based on FreeHand v0.1.5: fallback compaction, escape-sequence safety and better mouse copy in the terminal, a private `~/.freehand`, MCP and undo fixes. The Windows patch is ported; the private-home check no longer breaks Windows; Hebrew for the new compaction note |
 
 ### Where data and secrets live
 
