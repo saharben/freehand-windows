@@ -2088,7 +2088,7 @@ index 722efe3..d346fa3 100644
      timer.start()
      try:
 diff --git a/src/freehand/mcp.py b/src/freehand/mcp.py
-index 28c7c0c..d302175 100644
+index 301689d..ce95735 100644
 --- a/src/freehand/mcp.py
 +++ b/src/freehand/mcp.py
 @@ -24,6 +24,7 @@ import json
@@ -2171,7 +2171,7 @@ index 28c7c0c..d302175 100644
          except OSError as exc:
              raise McpError(f"could not start `{' '.join(argv)}` ({exc.strerror or exc})") from None
          self.inbox: queue.Queue[Any] = queue.Queue()
-@@ -204,19 +238,109 @@ class Http:
+@@ -211,19 +245,109 @@ class Http:
          pass
  
  
@@ -2284,31 +2284,38 @@ index 28c7c0c..d302175 100644
                  self.transport.version = str(hello.get("protocolVersion") or PROTOCOL)
              self.transport.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
          except BaseException:
-@@ -285,10 +409,20 @@ def _socket_path(name: str, spec: dict[str, Any]) -> Path:
+@@ -292,15 +416,27 @@ def _socket_path(name: str, spec: dict[str, Any]) -> Path:
      return path
  
  
 -def _sock_call(sock_path: Path, payload: dict[str, Any], timeout: float) -> dict[str, Any]:
--    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
 +TCP_PREFIX = "tcp:"          # unofficial Windows port: "tcp:127.0.0.1:<port>:<secret>" where a socket file would be
 +
 +
 +def _sock_call(sock_path: Path | str, payload: dict[str, Any], timeout: float) -> dict[str, Any]:
+     if isinstance(timeout, bool) or not (0 < timeout < float("inf")):
+         raise McpError("timeout must be a positive finite number")
 +    address = str(sock_path)
 +    if address.startswith(TCP_PREFIX):       # Windows' Python has no AF_UNIX; the secret rides in the request
 +        host, port, secret = address[len(TCP_PREFIX):].split(":", 2)
 +        payload = {**payload, "token": secret}
 +        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
++        target: Any = (host, int(port))
 +    else:
 +        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
++        target = address
+     body = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
+     buf = bytearray()
+-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
 +    with sock as s:
          s.settimeout(timeout)
--        s.connect(str(sock_path))
-+        s.connect((host, int(port)) if address.startswith(TCP_PREFIX) else address)
-         s.sendall((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
-         s.shutdown(socket.SHUT_WR)
-         chunks: list[bytes] = []
-@@ -386,7 +520,7 @@ class PersistentClient:
+         try:
+-            s.connect(str(sock_path))
++            s.connect(target)
+             s.sendall(body)
+             s.shutdown(socket.SHUT_WR)
+             while chunk := s.recv(65536):
+@@ -446,7 +582,7 @@ class PersistentClient:
          prefix = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, "-m", "freehand"]
          subprocess.Popen([*prefix, "mcp", "_daemon", self.name],
                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -2888,7 +2895,7 @@ index 0000000..3ee31d1
 +            except secretstore.SecretError:
 +                pass
 diff --git a/src/freehand/runtime/agent.py b/src/freehand/runtime/agent.py
-index 1776e3a..cbe01c7 100755
+index 3227e1a..e20800f 100755
 --- a/src/freehand/runtime/agent.py
 +++ b/src/freehand/runtime/agent.py
 @@ -31,7 +31,6 @@ import os
@@ -2927,7 +2934,7 @@ index 1776e3a..cbe01c7 100755
              except (ProcessLookupError, PermissionError):
                  pass
          if abort is not None:
-@@ -1511,19 +1516,22 @@ class Agent:
+@@ -1512,19 +1517,22 @@ class Agent:
              if blocked:
                  return f"bash: blocked by hook: {blocked}"
          t1 = now()
@@ -2953,7 +2960,7 @@ index 1776e3a..cbe01c7 100755
                  except (ProcessLookupError, PermissionError):
                      pass
              killed = False
-@@ -1531,7 +1539,7 @@ class Agent:
+@@ -1532,7 +1540,7 @@ class Agent:
                  rc = p.wait(timeout=timeout)
              except KeyboardInterrupt:          # the person interrupted: the command's own session never sees Ctrl-C
                  try:
@@ -2962,7 +2969,7 @@ index 1776e3a..cbe01c7 100755
                  except ProcessLookupError:
                      pass
                  p.wait()
-@@ -1539,7 +1547,7 @@ class Agent:
+@@ -1540,7 +1548,7 @@ class Agent:
              except subprocess.TimeoutExpired:
                  killed = True
                  try:
@@ -2972,7 +2979,7 @@ index 1776e3a..cbe01c7 100755
                      pass
                  rc = p.wait()
 diff --git a/src/freehand/runtime/auth.py b/src/freehand/runtime/auth.py
-index 26fc1cb..514151d 100644
+index 7069c94..b87a339 100644
 --- a/src/freehand/runtime/auth.py
 +++ b/src/freehand/runtime/auth.py
 @@ -27,10 +27,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -2994,7 +3001,17 @@ index 26fc1cb..514151d 100644
  
  try:
      from .. import __version__ as _version
-@@ -136,7 +142,7 @@ class Store:
+@@ -76,7 +82,8 @@ def home() -> Path:
+         _PRIVATE_HOMES.add(key)
+         with contextlib.suppress(OSError):
+             path.mkdir(parents=True, exist_ok=True, mode=0o700)
+-            if path.stat().st_mode & 0o077 and path.stat().st_uid == os.getuid():
++            if os.name != "nt" and path.stat().st_mode & 0o077 and path.stat().st_uid == os.getuid():
++                # Windows has no os.getuid() and no POSIX mode bits (its folders are private by their ACL)
+                 path.chmod(0o700)
+     return path
+ 
+@@ -152,7 +159,7 @@ class Store:
              f.write(text)
              f.flush()
              os.fsync(f.fileno())
@@ -3554,7 +3571,7 @@ index 0b7836c..1f14d80 100644
              if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name):
                  raise ApiError(400, "A server's name is letters, digits, `_`, `.` and `-`.")
 diff --git a/src/freehand/session.py b/src/freehand/session.py
-index 4eaee4c..474a4dc 100644
+index 0867515..89fe75f 100644
 --- a/src/freehand/session.py
 +++ b/src/freehand/session.py
 @@ -16,10 +16,12 @@ import uuid
@@ -3888,10 +3905,10 @@ index 0000000..bfde82b
 +        raise SkillError("Invalid skill folder.")
 +    shutil.rmtree(path)
 diff --git a/src/freehand/snapshots.py b/src/freehand/snapshots.py
-index 11cdb7f..809d253 100644
+index b2558c6..de80a80 100644
 --- a/src/freehand/snapshots.py
 +++ b/src/freehand/snapshots.py
-@@ -23,6 +23,8 @@ import time
+@@ -24,6 +24,8 @@ import time
  from pathlib import Path
  from typing import Any
  
@@ -3900,9 +3917,9 @@ index 11cdb7f..809d253 100644
  TIMEOUT_S = 30
  # Left out of snapshots: a file larger than this (data, media, archives: rarely what a turn edits, and copying them
  # into every session cost seconds before the first model call and hundreds of megabytes per session), and what
-@@ -89,7 +91,10 @@ class Snapshots:
-             self.git_dir.mkdir(parents=True, exist_ok=True)
+@@ -129,7 +131,10 @@ class Snapshots:
              with open(self.git_dir / "freehand.lock", "a+") as f:
+                 flocked = False
                  try:
 -                    import fcntl
 +                    from freehand.runtime.oscompat import fcntl_module
@@ -3910,18 +3927,18 @@ index 11cdb7f..809d253 100644
 +                    if fcntl is None:
 +                        raise ImportError
                      fcntl.flock(f, fcntl.LOCK_EX)
+                     flocked = True
                  except (ImportError, OSError):   # pragma: no cover  (no flock: the thread lock still holds)
-                     pass
-@@ -106,7 +111,7 @@ class Snapshots:
+@@ -158,7 +163,7 @@ class Snapshots:
                  out = subprocess.run(
-                     [*GIT, f"--git-dir={self.git_dir}", f"--work-tree={self.workdir}", *IDENTITY, *args],
+                     [*GIT, *case, f"--git-dir={self.git_dir}", f"--work-tree={self.workdir}", *IDENTITY, *args],
                      cwd=self.workdir, capture_output=True, encoding="utf-8", errors="replace", timeout=TIMEOUT_S,
 -                    env=env)
 +                    env=env, **oscompat.hidden())
-         except FileNotFoundError:
-             raise SnapshotError("git is not installed") from None
-         except subprocess.TimeoutExpired:
-@@ -145,7 +150,7 @@ class Snapshots:
+             except FileNotFoundError:
+                 self._permanent_disabled = True
+                 raise SnapshotError("git is not installed") from None
+@@ -200,7 +205,7 @@ class Snapshots:
          env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
          try:
              out = subprocess.run([*GIT, "rev-parse", "--git-common-dir"], cwd=self.workdir, capture_output=True,
@@ -3930,7 +3947,7 @@ index 11cdb7f..809d253 100644
          except (OSError, subprocess.SubprocessError):
              return
          common = out.stdout.strip() if out.returncode == 0 else ""
-@@ -158,7 +163,8 @@ class Snapshots:
+@@ -213,7 +218,8 @@ class Snapshots:
          env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
          try:
              return subprocess.run([*GIT, "rev-parse", "--verify", "-q", "HEAD"], cwd=self.workdir / path,
@@ -3940,7 +3957,7 @@ index 11cdb7f..809d253 100644
          except (OSError, subprocess.SubprocessError):
              return False
  
-@@ -296,7 +302,7 @@ class Snapshots:
+@@ -363,7 +369,7 @@ class Snapshots:
      def _blob(self, oid: str) -> bytes:
          env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
          out = subprocess.run([*GIT, f"--git-dir={self.git_dir}", "cat-file", "blob", oid], capture_output=True,
@@ -3949,7 +3966,7 @@ index 11cdb7f..809d253 100644
          if out.returncode != 0:
              raise SnapshotError(out.stderr.decode("utf-8", "replace").strip()[:500])
          return out.stdout
-@@ -318,7 +324,8 @@ class Snapshots:
+@@ -385,7 +391,8 @@ class Snapshots:
                  (Path(tmp) / name).write_bytes(data)
                  names.append(str(Path(tmp) / name))
              try:
@@ -4088,10 +4105,10 @@ index 0000000..e4f1ba7
 +        except Exception:  # noqa: BLE001
 +            pass
 diff --git a/src/freehand/tui.py b/src/freehand/tui.py
-index ccf321c..27c3f7f 100644
+index d1ece26..3b69414 100644
 --- a/src/freehand/tui.py
 +++ b/src/freehand/tui.py
-@@ -524,10 +524,12 @@ def copy_to_clipboard(text: str, output: Any) -> None:
+@@ -564,10 +564,12 @@ def copy_to_clipboard(text: str, output: Any) -> None:
      import base64
      import shutil
      import subprocess
@@ -4105,7 +4122,7 @@ index ccf321c..27c3f7f 100644
                  return
              except (OSError, subprocess.SubprocessError):
                  break
-@@ -555,8 +557,9 @@ def editor_command(path: str, text: str) -> list[str]:
+@@ -595,8 +597,9 @@ def editor_command(path: str, text: str) -> list[str]:
      command line takes a place to start at: going on from where the input left off."""
      import shlex
      import shutil
@@ -4118,10 +4135,10 @@ index ccf321c..27c3f7f 100644
      line, col = len(lines), len(lines[-1]) + 1
      found = shutil.which(argv[0])
 diff --git a/src/freehand/ui.py b/src/freehand/ui.py
-index 0186de2..71e6997 100644
+index 93ec412..c6a5ec8 100644
 --- a/src/freehand/ui.py
 +++ b/src/freehand/ui.py
-@@ -41,7 +41,7 @@ from rich.text import Text
+@@ -42,7 +42,7 @@ from rich.text import Text
  
  from freehand import (__version__, brand, cli, connections, export, hooks, inputs, meter, session, style, tui,
                        usercommands)
@@ -4130,7 +4147,7 @@ index 0186de2..71e6997 100644
  from freehand.runtime.agent import Agent, Cancelled, SessionBusy, image_mime, image_part, plan_signs
  from freehand.snapshots import SnapshotConflict, SnapshotError, Snapshots
  from freehand.terminal_theme import TerminalTheme
-@@ -1910,7 +1910,7 @@ class Interactive:
+@@ -1957,7 +1957,7 @@ class Interactive:
          if mode == "system" and sys.platform == "darwin":
              message = "Turn finished" if status in ("replied", "done") else f"Turn ended: {status}"
              subprocess.run(["osascript", "-e", f'display notification "{message}" with title "Freehand"'],
@@ -4139,7 +4156,7 @@ index 0186de2..71e6997 100644
          else:
              sys.stdout.write("\a")
              sys.stdout.flush()
-@@ -2467,10 +2467,10 @@ class Interactive:
+@@ -2514,10 +2514,10 @@ class Interactive:
          elif cmd == "/status":
              self.status()
          elif cmd == "/context":
@@ -4274,10 +4291,10 @@ index 925061b..90ce6e7 100644
        button.type = "button";
 diff --git a/src/freehand/web/i18n-he.js b/src/freehand/web/i18n-he.js
 new file mode 100644
-index 0000000..00c7ebf
+index 0000000..42528a9
 --- /dev/null
 +++ b/src/freehand/web/i18n-he.js
-@@ -0,0 +1,1246 @@
+@@ -0,0 +1,1248 @@
 +// Hebrew (עברית) for the web interface, added by the unofficial Windows build. UI chrome only, like the Chinese table in
 +// i18n.js: messages, code, paths, terminal output and model/provider diagnostics are never translated. Keys are the English
 +// text exactly as the page writes it; i18n.js looks them up when the language is "he". Product and technical names (Freehand,
@@ -5458,6 +5475,8 @@ index 0000000..00c7ebf
 +    "Not installed": "לא מותקן"
 +  },
 +  patterns: {
++    "^Context compacted: ([\\d,]+) → ~([\\d,]+) tokens; original transcript archived$": "ההקשר נדחס: $1 → כ-$2 טוקנים; התמליל המקורי נשמר בארכיון",
++    "^Context nearly full, compacted as a fallback: ([\\d,]+) → ~([\\d,]+) tokens; original transcript archived$": "ההקשר כמעט מלא, ולכן נדחס כגיבוי: $1 → כ-$2 טוקנים; התמליל המקורי נשמר בארכיון",
 +    "^(?:The files could not be restored: )?Cannot restore files: nested Git repository at ([\\s\\S]+)\\. The checkpoint does not contain its files or history\\. No files were changed; checkpoints were kept\\. Restore other files individually or use Git for this repository\\.$": "לא ניתן לשחזר קבצים: מאגר Git מקונן ב-$1. נקודת הבדיקה אינה כוללת את הקבצים וההיסטוריה שלו. לא שונה אף קובץ ונקודות הבדיקה נשמרו. שחזרו קבצים אחרים בנפרד או השתמשו ב-Git עבור המאגר הזה.",
 +    "^Read only · (.+)$": "לקריאה בלבד · $1",
 +    "^Retrying in (\\d+)s$": "ניסיון חוזר בעוד $1 שנ׳",
@@ -5525,10 +5544,19 @@ index 0000000..00c7ebf
 +  },
 +};
 diff --git a/src/freehand/web/i18n.js b/src/freehand/web/i18n.js
-index 5a17a3b..26b9abf 100644
+index 5a17a3b..e5fa894 100644
 --- a/src/freehand/web/i18n.js
 +++ b/src/freehand/web/i18n.js
-@@ -252,10 +252,19 @@
+@@ -234,6 +234,8 @@
+   };
+   // strings with a number or a name in them
+   const patterns = [
++    [/^Context compacted: ([\d,]+) → ~([\d,]+) tokens; original transcript archived$/, "上下文已压缩：$1 → 约 $2 个 Token；原始记录已存档"],
++    [/^Context nearly full, compacted as a fallback: ([\d,]+) → ~([\d,]+) tokens; original transcript archived$/, "上下文即将写满，已作为兜底进行压缩：$1 → 约 $2 个 Token；原始记录已存档"],
+     [new RegExp("^(?:The files could not be restored: )?Cannot restore files: nested Git repository at "
+       + "([\\s\\S]+)\\. The checkpoint does not contain its files or history\\. "
+       + "No files were changed; checkpoints were kept\\. "
+@@ -252,10 +254,19 @@
      [/^(\d+) files? changed$/, "$1 个文件有改动"], [/^(\d+) files?$/, "$1 个文件"],
      [/^Show (\d+) more$/, "再显示 $1 个"], [/^(\d+)m$/, "$1 分钟"], [/^(\d+)h$/, "$1 小时"],
    ];
@@ -5551,7 +5579,7 @@ index 5a17a3b..26b9abf 100644
      return null;
    };
    Object.assign(zh, { "No conversations yet": "还没有会话", "No sessions yet": "还没有会话", "High": "高",
-@@ -516,7 +525,7 @@
+@@ -516,7 +527,7 @@
        "尚未创建。写好 $1 后，模型会在每个会话开始时读取。"],
    );
    const originals = new WeakMap();
@@ -5560,7 +5588,7 @@ index 5a17a3b..26b9abf 100644
    // the conversation itself is never translated, only the chrome around it (the welcome page, the folded work's
    // summaries, the footers of replies)
    const excluded = "#log .say,#log .you,#log .step,code,pre,.math,textarea,.file-name,.commit-row,"
-@@ -524,6 +533,8 @@
+@@ -524,6 +535,8 @@
    const roots = "#side,#head,#drawer,#dialog,dialog,.pop,#findbar,#dock,#notice,#toasts,.termdock,#log .welcome,"
      + "#log details.work > summary,#log .turn > summary,#log .retry-status,#log .transport-warning,"
      + "#log .foot,#log .ctx,#log .tag,#log .chip,#latest";
@@ -5569,7 +5597,7 @@ index 5a17a3b..26b9abf 100644
    function update() {
      scheduled = false;
      for (const root of document.querySelectorAll(roots)) {
-@@ -532,11 +543,14 @@
+@@ -532,11 +545,14 @@
          const node = walker.currentNode;
          if (node.parentElement?.closest(excluded)) continue;
          let source = originals.get(node) || node.nodeValue;
@@ -5587,7 +5615,7 @@ index 5a17a3b..26b9abf 100644
          if (node.nodeValue !== value) node.nodeValue = value;
        }
        for (const node of root.querySelectorAll("[placeholder],[aria-label],[title]")) {
-@@ -546,12 +560,18 @@
+@@ -546,12 +562,18 @@
            const now = node.getAttribute(key);
            let original = node.getAttribute(originalKey) || now;
            // set anew by the page since (a tooltip that says what is current): that is the original now
@@ -5609,7 +5637,7 @@ index 5a17a3b..26b9abf 100644
          }
        }
      }
-@@ -562,7 +582,8 @@
+@@ -562,7 +584,8 @@
    observer.observe(document.body, { childList: true, subtree: true, characterData: true });
    window.freehandLanguage = (value) => {
      language = value;

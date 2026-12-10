@@ -2,6 +2,16 @@
 
 Changes in the unofficial Windows build. Upstream's own changes are in [FreeHand's changelog](https://github.com/microsoft/FreeHand/blob/main/CHANGELOG.md). Versions are `<upstream>-win.<n>` (see the README).
 
+## [0.1.5-win.1] - 2026-12-10
+
+### Changed
+- **Based on FreeHand v0.1.5** (microsoft/FreeHand, a pre-release): a last-resort context compaction when automatic summaries are off, terminal control sequences removed from what the terminal interface shows, mouse copy in the terminal keeps the text as written, `~/.freehand` (`FREEHAND_HOME`) kept private (0700), persistent MCP servers restarted after a crash and reporting socket errors as messages, undo of a case-only rename and a stale snapshot `index.lock` fixed.
+- The Windows patch is ported to it. Two conflicts, both resolved by hand:
+  - `mcp.py`: the TCP loopback broker address (`tcp:127.0.0.1:<port>:<secret>`) is kept in upstream's rewritten `_sock_call`, with upstream's timeout check and its wrapping of timeouts and socket errors as `McpError`. The hidden launch, the `npx.cmd` lookup and `${secret:}`/`${gh:token}` handling are unchanged; the restarted persistent server is started by the same hidden launch. (The persistent proxy itself stays POSIX-only: it needs a Unix socket.)
+  - `snapshots.py`: the lock shim (`fcntl` on POSIX, `msvcrt` on Windows) and the hidden `git` launch are kept in the new `_git`/`_locked`, which now also clear a stale `index.lock` when the lock is held.
+- `~/.freehand` 0700 (#412): upstream asks `os.getuid()`, which Windows does not have, so every start would have failed. On Windows the check is skipped (the folder is private by its ACL).
+- Hebrew: the new compaction note ("Context compacted: … → ~… tokens", and "Context nearly full, compacted as a fallback: …") has Hebrew (and Chinese) patterns.
+
 ## [0.1.4-win.3] - 2026-12-09
 
 ### Fixed

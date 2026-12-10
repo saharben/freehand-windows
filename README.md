@@ -142,8 +142,8 @@ Prerequisites: Windows 10 or 11 x64, Git for Windows, Node.js 22.12 or later, an
 ```powershell
 git clone https://github.com/saharben/freehand-windows.git
 cd freehand-windows
-powershell -ExecutionPolicy Bypass -File scripts\Build-FreehandWindows.ps1 -Ref v0.1.4 -InstallMissing
-# -> %USERPROFILE%\freehand-win-build\release-artifacts\Freehand-Unofficial-Windows-0.1.4-win.0-x64-Setup.exe
+powershell -ExecutionPolicy Bypass -File scripts\Build-FreehandWindows.ps1 -Ref v0.1.5 -InstallMissing
+# -> %USERPROFILE%\freehand-win-build\release-artifacts\Freehand-Unofficial-Windows-0.1.5-win.0-x64-Setup.exe
 ```
 
 Options:
