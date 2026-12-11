@@ -1975,7 +1975,7 @@ index 0000000..6ec1bec
 +module.exports = { createWindowsUpdates, updateSettings, releaseNotes, EVERY_MS, FIRST_MS, PHASES };
 diff --git a/desktop/windows/updatewindow.js b/desktop/windows/updatewindow.js
 new file mode 100644
-index 0000000..620a66e
+index 0000000..2388b08
 --- /dev/null
 +++ b/desktop/windows/updatewindow.js
 @@ -0,0 +1,100 @@
@@ -1990,7 +1990,7 @@ index 0000000..620a66e
 +const { resolveTheme, themeQuery } = require("./themes");
 +
 +const UPDATE_DIR = path.join(__dirname, "update");
-+const WIDTH = 560, HEIGHT = 240, MIN = 150, MAX = 560;
++const WIDTH = 640, HEIGHT = 240, MIN = 150, MAX = 560;
 +
 +// every word the window shows; {v} is a version, {a} and {b} amounts, filled in by the page
 +const WORDS = {
@@ -6398,7 +6398,7 @@ index 0000000..332bf23
 +})();
 diff --git a/src/freehand/web/i18n-he.js b/src/freehand/web/i18n-he.js
 new file mode 100644
-index 0000000..8853e73
+index 0000000..1216366
 --- /dev/null
 +++ b/src/freehand/web/i18n-he.js
 @@ -0,0 +1,1433 @@
@@ -7659,7 +7659,7 @@ index 0000000..8853e73
 +  "Automatically check for updates": "בדיקה אוטומטית של עדכונים",
 +  "Checks quietly when Freehand starts and every few hours. On by default.": "בודק בשקט כש-Freehand נפתח וכל כמה שעות. מופעל כברירת מחדל.",
 +  "Automatically download updates in the background": "הורדה אוטומטית של עדכונים ברקע",
-+  "A downloaded update is installed when you restart or quit Freehand. On by default.": "עדכון שהורד מותקן כשמפעילים מחדש את Freehand או יוצאים ממנו. מופעל כברירת מחדל.",
++  "A downloaded update is installed when you restart or quit Freehand. On by default.": "העדכון מותקן ביציאה מ-Freehand או בהפעלה מחדש. מופעל כברירת מחדל.",
 +  "Check for updates…": "בדיקת עדכונים…", "Opens the update window.": "פותח את חלון העדכונים.",
 +  "Update ready": "עדכון מוכן", "Update available": "עדכון זמין", "Downloading update…": "מוריד עדכון…",
 +  "Restart to update": "הפעלה מחדש לעדכון", "Hide until the next update": "הסתרה עד העדכון הבא",
