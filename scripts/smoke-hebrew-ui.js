@@ -44,6 +44,10 @@ async function connect(url) {
   };
   return { send, evaluate, close: () => ws.close() };
 }
+// a call into a window that closes itself may never be answered: wait a little, then go on
+const quick = (promise, ms = 2000) => Promise.race([Promise.resolve(promise).catch(() => {}), sleep(ms)]);
+setTimeout(() => { console.error("FAIL: the Hebrew UI smoke test took more than 5 minutes"); process.exit(1); }, 300000);
+
 async function shot(client, name) {
   if (!process.env.SMOKE_SHOTS) return;
   fs.mkdirSync(process.env.SMOKE_SHOTS, { recursive: true });
@@ -56,7 +60,7 @@ const HEBREW = "/[\\u0590-\\u05ff]/";
   const main = await target((t) => /^http:\/\/127\.0\.0\.1:\d+\//.test(t.url));
   if (!main) { check("the app's page appeared", false); process.exit(1); }
   let page = await connect(main.webSocketDebuggerUrl);
-  await page.evaluate(`localStorage.setItem("freehand.appearance", JSON.stringify({ language: "he", font: "system", size: 14, density: "comfortable" })); void location.reload(); 1`);
+  await page.evaluate(`localStorage.setItem("freehand.appearance", JSON.stringify({ language: "he", font: "system", size: 14, density: "comfortable" })); void location.reload(); 1`).catch(() => {});
   page.close();
   await sleep(3000);
   const again = await target((t) => /^http:\/\/127\.0\.0\.1:\d+\//.test(t.url));
@@ -97,7 +101,7 @@ const HEBREW = "/[\\u0590-\\u05ff]/";
 
   // the manual: a new viewer, so it is made the way Help -> Freehand Manual makes it (in the theme, before its first paint)
   const open = await target((t) => /viewer\.html/.test(t.url), 1);
-  if (open) { const old = await connect(open.webSocketDebuggerUrl); await old.evaluate("window.close(); 1").catch(() => {}); old.close(); await sleep(1500); }
+  if (open) { const old = await connect(open.webSocketDebuggerUrl); await quick(old.evaluate("window.close(); 1")); old.close(); await sleep(1500); }
   await page.evaluate("void window.freehandDesktop.openManual()");
   let viewer = await target((t) => /viewer\.html/.test(t.url));
   check("the manual window is open", Boolean(viewer));
@@ -125,7 +129,7 @@ const HEBREW = "/[\\u0590-\\u05ff]/";
     await view.evaluate(`document.querySelector("div.mermaid").scrollIntoView({ block: "center" })`);
     await sleep(700);
     await shot(view, "hebrew-manual-diagram.png");
-    await view.evaluate("window.close(); 1").catch(() => {});
+    await quick(view.evaluate("window.close(); 1"));
     view.close();
     await sleep(1000);
   }
@@ -139,14 +143,15 @@ const HEBREW = "/[\\u0590-\\u05ff]/";
     if (!found) return null;
     const win = await connect(found.webSocketDebuggerUrl);
     await sleep(1200);
-    const facts = await win.evaluate(`({ dir: document.documentElement.dir, lang: document.documentElement.lang, query: location.search,
+    const facts = await quick(win.evaluate(`({ dir: document.documentElement.dir, lang: document.documentElement.lang, query: location.search,
       text: document.body.innerText, background: getComputedStyle(document.body).backgroundColor,
-      fits: document.documentElement.scrollHeight <= innerHeight + 1 })`);
-    await shot(win, `${name}.png`);
+      fits: document.documentElement.scrollHeight <= innerHeight + 1 })`), 8000) || {};
+    console.log(`  ${name}: ${JSON.stringify(facts).slice(0, 200)}`);
+    await quick(shot(win, `${name}.png`), 8000);
     if (closeWith === "Escape") {
-      await win.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
-      await win.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 }).catch(() => {});
-    } else await win.evaluate(`document.getElementById("close").click(); 1`).catch(() => {});
+      await quick(win.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 }));
+      await quick(win.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 }), 500);
+    } else await quick(win.evaluate(`document.getElementById("close").click(); 1`));
     win.close();
     let gone = false;
     for (let i = 0; i < 10 && !gone; i++) { await sleep(500); gone = !(await target((t) => /about\.html/.test(t.url), 1)); }
@@ -175,7 +180,7 @@ const HEBREW = "/[\\u0590-\\u05ff]/";
   }
   // About in English, in CAB Parchment; Close closes it
   await setTheme("cab-parchment");
-  await page.evaluate(`localStorage.setItem("freehand.appearance", JSON.stringify({ language: "en", font: "system", size: 14, density: "comfortable" })); void location.reload(); 1`);
+  await page.evaluate(`localStorage.setItem("freehand.appearance", JSON.stringify({ language: "en", font: "system", size: 14, density: "comfortable" })); void location.reload(); 1`).catch(() => {});
   page.close();
   await sleep(3000);
   page = await connect((await target((t) => /^http:\/\/127\.0\.0\.1:\d+\//.test(t.url))).webSocketDebuggerUrl);
@@ -192,7 +197,7 @@ const HEBREW = "/[\\u0590-\\u05ff]/";
   await shot(page, "theme-omarchy-en.png");
   await setTheme("dark");
   // Hebrew again, for the pictures of the native menu bar that Test-Installer.ps1 takes next
-  await page.evaluate(`localStorage.setItem("freehand.appearance", JSON.stringify({ language: "he", font: "system", size: 14, density: "comfortable" })); void location.reload(); 1`);
+  await page.evaluate(`localStorage.setItem("freehand.appearance", JSON.stringify({ language: "he", font: "system", size: 14, density: "comfortable" })); void location.reload(); 1`).catch(() => {});
   page.close();
   await sleep(3000);
   page = await connect((await target((t) => /^http:\/\/127\.0\.0\.1:\d+\//.test(t.url))).webSocketDebuggerUrl);
