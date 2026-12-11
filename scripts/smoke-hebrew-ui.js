@@ -257,6 +257,8 @@ const HEBREW = "/[\\u0590-\\u05ff]/";
 
   const whatsNewPart = async (lang) => {
     check("the page can open What's new", await page.evaluate("typeof window.freehandDesktop.openWhatsNew") === "function");
+    // as if an older version had been the last one seen, so that closing visibly records this one
+    try { const kept = JSON.parse(fs.readFileSync(statePath, "utf8")); fs.writeFileSync(statePath, JSON.stringify({ ...kept, whatsNew: { lastSeen: "0.1.5-win.3", showNextLaunch: false } }) + "\n"); } catch { /* the check below says */ }
     await page.evaluate("void window.freehandDesktop.openWhatsNew()");
     const found = await target((t) => /whatsnew\.html/.test(t.url));
     check(`What's new opened (${lang})`, Boolean(found));
@@ -280,7 +282,7 @@ const HEBREW = "/[\\u0590-\\u05ff]/";
     await quick(shot(win, `whatsnew-${lang}-upstream.png`), 8000);
     check(`What's new closes with Escape (${lang})`, await escClose(win, /whatsnew\.html/));
     const seen = (() => { try { return JSON.parse(fs.readFileSync(statePath, "utf8")).whatsNew || null; } catch { return null; } })();
-    check(`closing it records the version as seen, without asking for it again (${lang})`, seen && /^\d+\.\d+\.\d+-win\.\d+$/.test(seen.lastSeen) && seen.showNextLaunch === false, JSON.stringify(seen));
+    check(`closing it records the version as seen, without asking for it again (${lang})`, seen && /^\d+\.\d+\.\d+-win\.\d+$/.test(seen.lastSeen) && seen.lastSeen !== "0.1.5-win.3" && seen.showNextLaunch === false, JSON.stringify(seen));
   };
   await whatsNewPart("he");
 

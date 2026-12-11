@@ -2233,10 +2233,10 @@ index 0000000..2388b08
 +module.exports = { createUpdateWindow, updateWords, localized, WORDS, UPDATE_DIR };
 diff --git a/desktop/windows/whatsnew.js b/desktop/windows/whatsnew.js
 new file mode 100644
-index 0000000..6e6b196
+index 0000000..4d8ab19
 --- /dev/null
 +++ b/desktop/windows/whatsnew.js
-@@ -0,0 +1,165 @@
+@@ -0,0 +1,170 @@
 +// What's new (the unofficial Windows build): a window of its own, designed like About and the update window, that opens
 +// on the first launch after an update and from Help -> What's new. It follows ADADP CAB's What's new dialog: the
 +// versions on one side, a release's changes on the other, and a footer checkbox, "Show again on next launch", which is
@@ -2362,16 +2362,21 @@ index 0000000..6e6b196
 +  });
 +  ipcMain.handle("whatsnew-again", (event, value) => { trusted(event); again = value === true; return again; });
 +  ipcMain.handle("whatsnew-ready", (event) => { trusted(event); if (!window.isVisible()) window.show(); return true; });
++  // what closing records, once per window, whichever way the window goes (Esc, the title bar, quitting)
++  let acknowledgedOnce = true;
 +  const acknowledge = () => {
-+    try { remember({ whatsNewDebug: { at: new Date().toISOString(), again, from: shown && shown.from } }); } catch { /* temporary */ }
++    if (acknowledgedOnce) return;
++    acknowledgedOnce = true;
 +    try { remember({ whatsNew: acknowledged(readState().whatsNew, currentVersion, again, shown && shown.from) }); }
-+    catch (error) { try { remember({ whatsNewError: String(error && error.message || error) }); } catch { /* not worth stopping for */ } }
++    catch { /* not worth stopping for */ }
 +  };
++  // Esc asks the window to close through here: acknowledged first, then closed
++  ipcMain.handle("whatsnew-close", (event) => { trusted(event); acknowledge(); window.close(); return true; });
 +  return {
 +    // mode "since" opens with the releases after `from`, as an update does; "all" lists every release, from the menu
 +    async open({ mode = "all", from = null } = {}) {
 +      if (window && !window.isDestroyed()) { window.show(); window.focus(); return window; }
-+      again = false;
++      again = false; acknowledgedOnce = false;
 +      shown = { ...viewFor(data, { language: language(), current: currentVersion, mode, from }), from };
 +      const look = resolveTheme(await pageTheme(), Boolean(nativeTheme?.shouldUseDarkColors));
 +      const parent = getParent ? getParent() : null;
@@ -2390,7 +2395,7 @@ index 0000000..6e6b196
 +        if (input.type === "keyDown" && input.key === "Escape") { event.preventDefault(); mine.close(); }
 +      });
 +      mine.on("close", acknowledge);
-+      mine.on("closed", () => { if (window === mine) window = null; });
++      mine.on("closed", () => { acknowledge(); if (window === mine) window = null; });
 +      // shown when the page has drawn (whatsnew-ready); if it never says, a moment after it is drawn
 +      mine.once("ready-to-show", () => setTimeout(() => { if (!mine.isDestroyed() && !mine.isVisible()) mine.show(); }, 700));
 +      await mine.loadFile(path.join(WHATSNEW_DIR, "whatsnew.html"), { query: themeQuery(look, language()) });
@@ -2404,10 +2409,10 @@ index 0000000..6e6b196
 +  whatsNewWords, WORDS, WHATSNEW_DIR, DATA_FILE, ASSUMED_FROM };
 diff --git a/desktop/windows/whatsnew/preload.js b/desktop/windows/whatsnew/preload.js
 new file mode 100644
-index 0000000..9734033
+index 0000000..f0b3efd
 --- /dev/null
 +++ b/desktop/windows/whatsnew/preload.js
-@@ -0,0 +1,8 @@
+@@ -0,0 +1,9 @@
 +// What's new's only way out: the notes to show and the "Show again on next launch" box (desktop/windows/whatsnew.js).
 +"use strict";
 +const { contextBridge, ipcRenderer } = require("electron");
@@ -2415,6 +2420,7 @@ index 0000000..9734033
 +  load: () => ipcRenderer.invoke("whatsnew-load"),
 +  again: (value) => ipcRenderer.invoke("whatsnew-again", value === true),
 +  ready: () => ipcRenderer.invoke("whatsnew-ready"),
++  close: () => ipcRenderer.invoke("whatsnew-close"),
 +});
 diff --git a/desktop/windows/whatsnew/whatsnew.css b/desktop/windows/whatsnew/whatsnew.css
 new file mode 100644
@@ -2506,7 +2512,7 @@ index 0000000..13a6e16
 +</html>
 diff --git a/desktop/windows/whatsnew/whatsnew.js b/desktop/windows/whatsnew/whatsnew.js
 new file mode 100644
-index 0000000..2a00cd6
+index 0000000..00e3218
 --- /dev/null
 +++ b/desktop/windows/whatsnew/whatsnew.js
 @@ -0,0 +1,83 @@
@@ -2581,7 +2587,7 @@ index 0000000..2a00cd6
 +  }
 +  window.freehandWhatsNewRender = (next) => { if (words && next) { view = next; render(); } };   // the smoke test draws with it
 +
-+  document.addEventListener("keydown", (event) => { if (event.key === "Escape") window.close(); });
++  document.addEventListener("keydown", (event) => { if (event.key === "Escape") window.freehandWhatsNew.close().catch(() => window.close()); });
 +  $("again").addEventListener("change", (event) => window.freehandWhatsNew.again(event.target.checked).catch(() => {}));
 +  window.freehandWhatsNew.load().then((info) => {
 +    words = info.words; view = info.view || { mode: "all", releases: [] };
@@ -10757,10 +10763,10 @@ index 0000000..759549c
 +});
 diff --git a/tests/desktop_whatsnew_windows.js b/tests/desktop_whatsnew_windows.js
 new file mode 100644
-index 0000000..dd56722
+index 0000000..bd84dd1
 --- /dev/null
 +++ b/tests/desktop_whatsnew_windows.js
-@@ -0,0 +1,170 @@
+@@ -0,0 +1,182 @@
 +// What's new in the Windows build (desktop/windows/whatsnew.js, windows/whatsnew/): when it opens, what its checkbox
 +// means (as in ADADP CAB), the releases it lists in two sections and two languages, and its window.
 +const assert = require("node:assert/strict");
@@ -10897,6 +10903,18 @@ index 0000000..dd56722
 +  const third = await win.open({ mode: "all" });
 +  third.close();
 +  assert.deepEqual(state.whatsNew, { lastSeen: "0.1.5-win.4", showNextLaunch: false });
++  // the page's Esc goes through the main process: noted, then closed
++  const fourth = await win.open({ mode: "since", from: "0.1.5-win.3" });
++  state = { ...state, whatsNew: { lastSeen: "0.1.5-win.3", showNextLaunch: false } };
++  await handlers["whatsnew-close"]({ sender: fourth.webContents });
++  assert.equal(fourth.destroyed, true);
++  assert.deepEqual(state.whatsNew, { lastSeen: "0.1.5-win.4", showNextLaunch: false });
++  // a window that goes without a "close" event (it was destroyed) is still noted, from "closed"
++  const fifth = await win.open({ mode: "since", from: "0.1.5-win.3" });
++  state = { ...state, whatsNew: { lastSeen: "0.1.5-win.3", showNextLaunch: false } };
++  fifth.destroyed = true; fifth.emit("closed");
++  assert.deepEqual(state.whatsNew, { lastSeen: "0.1.5-win.4", showNextLaunch: false });
++  await assert.rejects(async () => handlers["whatsnew-close"]({ sender: {} }), /Untrusted window/);
 +  const en = await make("en").open();
 +  assert.equal(made.at(-1).options.title, "What's new");
 +  assert.equal(made.at(-1).options.backgroundColor, "#1a1b26");
