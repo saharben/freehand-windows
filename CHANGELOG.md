@@ -2,6 +2,26 @@
 
 Changes in the unofficial Windows build. Upstream's own changes are in [FreeHand's changelog](https://github.com/microsoft/FreeHand/blob/main/CHANGELOG.md). Versions are `<upstream>-win.<n>` (see the README).
 
+## [0.1.5-win.2] - 2026-12-11
+
+Still based on FreeHand v0.1.5. This release is about the interface.
+
+### Fixed
+- **The Freehand Guide no longer flashes white in dark mode.** The manual window used to open white and turn dark a second later. It now opens hidden, with the theme's background colour, gets the theme, palette, language and direction in its address so they are set in `<head>` before the first paint (`desktop/windows/shared/boot.js`), and is shown on `ready-to-show`. The main window and the new About window open the same way, with the theme's background colour.
+
+### Added
+- **Right-to-left layout in Hebrew.** With Hebrew chosen, the whole page is laid out right to left (`<html dir="rtl" lang="he">`), and it changes at once when you switch language, without a reload. English is unchanged.
+  - The stylesheets use logical properties (`margin-inline-start`, `inset-inline-end`, `border-inline-start`, `text-align: start`, …) instead of left and right, so one stylesheet serves both directions. A small `rtl.css` handles the rest: it mirrors the sidebar and the directional icons (chevrons, back, panel), the switches, the dropdown arrows and the narrow-screen sidebar.
+  - Code, paths, terminals, diffs, Mermaid diagrams, keys and model names stay left to right. Chat messages and inputs follow their own text (`unicode-bidi: plaintext`), so an English reply is still laid out left to right.
+  - `direction.js` sets the language and direction before the first paint, so the page does not jump.
+- **Hebrew everywhere.** Every visible string of the web interface and the desktop shell now has Hebrew, including the long explanations. That is 60 new dictionary entries (8 more revised), 102 Hebrew patterns for messages built from parts (counts, names, paths), and 32 new desktop-shell strings (the About window, updater errors, sound names). Names such as Freehand, MCP, GitHub, Git, gh, `SKILL.md` and model names stay in English, and paths and names inside a Hebrew sentence are isolated so they are not reversed. New test: `tests/web_hebrew_complete.js` fails if any string of the interface or the shell has no Hebrew.
+- **Two themes: CAB Parchment and Omarchy (Tokyo Night)**, with the colours of the ADADP CAB application. They are in Settings → **Appearance** → **Theme** (in Hebrew: קלף CAB, Omarchy (לילה בטוקיו)) and colour the page, the dropdowns and their options, Settings, the Guide with its Mermaid diagrams, and About. Each window opens with the theme's own background colour.
+- **About Freehand is a window of its own**, designed like the Guide instead of a native message box: the version, the upstream version and commit, the unofficial-build note, the copyright (ADADP AI LTD) and links to the repository, the licence and the third-party notices. It follows the theme, opens with no flash, is in Hebrew and right to left when the language is Hebrew, and closes with `Esc` or **Close**.
+
+### Changed
+- Settings → **Appearance** → **Theme** is a dropdown (System, Light, Dark, CAB Parchment, Omarchy).
+- CI: the Hebrew smoke test also checks that the page is right to left with code left to right, that the Guide opens dark, and that About opens in Hebrew and closes with Esc and Close, and it pictures Settings, both new themes and About in Hebrew and English. `tests/desktop_themes_windows.js` checks the themes, the no-flash window options and that no physical left/right is left in the stylesheets.
+
 ## [0.1.5-win.1] - 2026-12-10
 
 ### Changed

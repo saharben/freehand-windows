@@ -37,7 +37,7 @@ foreach ($f in @("LICENSE.txt", "NOTICE-UNOFFICIAL.txt", "THIRD_PARTY_NOTICES.tx
 # Help -> About Freehand and minimize to tray are in the app (the archive's header lists its files)
 $asar = [System.IO.File]::ReadAllBytes((Join-Path $dir "resources\app.asar"))
 $header = [System.Text.Encoding]::UTF8.GetString($asar, 0, [Math]::Min($asar.Length, 4MB))
-foreach ($f in @('"about.js"', '"tray.js"')) { if (-not $header.Contains($f)) { throw "app.asar lacks windows/$f" } }
+foreach ($f in @('"about.js"', '"tray.js"', '"themes.js"', '"about.html"', '"boot.js"', '"palette.css"')) { if (-not $header.Contains($f)) { throw "app.asar lacks windows/$f" } }
 $feed = Get-Content -Raw (Join-Path $dir "resources\app-update.yml")
 if ($feed -notmatch "owner: saharben" -or $feed -notmatch "repo: freehand-windows") { throw "app-update.yml points elsewhere:`n$feed" }
 
@@ -131,9 +131,10 @@ $skillsUi = $LASTEXITCODE
 Write-Host "==> Help / Settings: the Freehand Manual viewer"
 & node (Join-Path $PSScriptRoot "smoke-manual-ui.js") $debugPort
 $manualUi = $LASTEXITCODE
-# Hebrew: the page is switched to Hebrew, the shell must record it, and the manual viewer must show the Hebrew manual right to
-# left. Then the native menu bar and the About window are pictured (a desktop screenshot after keys sent to the window; the
-# pictures are best effort, the checks above are not).
+# Hebrew: the page is switched to Hebrew and must read right to left, the shell must record it, the manual viewer must open
+# dark with no light first and show the Hebrew manual right to left, About (a window of its own since 0.1.5-win.2) must
+# open in Hebrew and close with Esc and Close, and the two added themes are pictured. Then the native menu bar and the About
+# window are pictured (a desktop screenshot after keys sent to the window; the pictures are best effort, the checks are not).
 Write-Host "==> Hebrew: page, manual viewer, application menu and About window"
 $env:SMOKE_SHOTS = Join-Path (Get-Location) "out\logs\hebrew-ui"
 New-Item -ItemType Directory -Force -Path $env:SMOKE_SHOTS | Out-Null
@@ -167,7 +168,7 @@ try {
   DesktopShot "hebrew-menu-help-about.png"
   [System.Windows.Forms.SendKeys]::SendWait("{ENTER}"); Start-Sleep -Seconds 3
   DesktopShot "hebrew-about.png"
-  [System.Windows.Forms.SendKeys]::SendWait("{ENTER}"); Start-Sleep -Seconds 1
+  [System.Windows.Forms.SendKeys]::SendWait("{ESC}"); Start-Sleep -Seconds 1
 } catch { Write-Host "No desktop pictures of the Hebrew menu and About window: $($_.Exception.Message)" }
 Get-Process -Name $name -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Get-Process -Name freehand -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue

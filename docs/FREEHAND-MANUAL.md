@@ -1,6 +1,6 @@
 # Freehand: overview and manual
 
-This manual has four parts: what Freehand is, what the unofficial Windows build adds, a few recommended workflows, and short troubleshooting notes. It describes upstream FreeHand v0.1.4 and the unofficial Windows build 0.1.5-win.1. A Hebrew version of this manual, [FREEHAND-MANUAL.he.md](FREEHAND-MANUAL.he.md), opens in the app when the language is Hebrew.
+This manual has four parts: what Freehand is, what the unofficial Windows build adds, a few recommended workflows, and short troubleshooting notes. It describes upstream FreeHand v0.1.5 and the unofficial Windows build 0.1.5-win.2. A Hebrew version of this manual, [FREEHAND-MANUAL.he.md](FREEHAND-MANUAL.he.md), opens in the app when the language is Hebrew.
 
 ## Contents
 
@@ -59,7 +59,7 @@ flowchart TD
 | Section | What it's for |
 |---|---|
 | General | How conversations behave, the editor files open in, notifications, and (Windows build) minimize to tray on close |
-| Appearance | Theme, type, density, language (English, 简体中文, and in the Windows build עברית) |
+| Appearance | Theme (System, Light, Dark, and in the Windows build CAB Parchment and Omarchy), type, density, language (English, 简体中文, and in the Windows build עברית) |
 | Shortcuts | Change the keys for common actions |
 | Models | The default model and connections, and signing in |
 | Context | Optional automatic summarising of long conversations (off by default) |
@@ -150,10 +150,11 @@ The app only reads releases from saharben/freehand-windows, never Microsoft's re
 | Skill installer | Settings → **Skills** → **Install…** | Reads a GitHub repository, a `tree/<branch>/<path>` folder, or a `.zip`. It lists the skills it finds, checks their front matter, and installs each one whole into the skills folder after you choose **Install**. |
 | Import… | Settings → **Skills** → **Import…** | For a single `SKILL.md`. Since win.3, a `.zip` picked here opens the Install… preview. Other non-text files are refused with a message. The name comes from the front matter or is a slug of the file name. |
 | Minimize to tray on close | Settings → **General** | **On by default.** Closing the window hides it to a tray icon. Click the icon to bring it back. The icon's menu has **Show Freehand**, **Check for Updates…** and **Quit**. The first time, a notification says Freehand is still running in the tray. Quit, **File → Quit** and `Ctrl+Q` still quit. |
-| About | **Help → About Freehand** | The build's version, the upstream tag and commit, the unofficial notice, the repository link, and buttons for the licenses and notices. |
+| About | **Help → About Freehand** | A window of its own with the build's version, the upstream version and commit, the unofficial notice, the copyright, and links to the repository, the licence and the third-party notices. It follows the theme and the language, and closes with `Esc` or **Close**. |
 | Updates | **Help → Check for Updates…** | Checks this repository's releases now. |
-| Freehand Manual | **Help → Freehand Manual** (`F1`), or Settings → **Freehand Manual** → **Open the manual** | Opens this manual in a window of its own. It works offline: the Markdown viewer and its Mermaid diagrams are bundled with the app, nothing is loaded from the internet. The Contents list on the left and the `#` links jump within the page, web links open in your default browser, and the colours follow the app's theme. |
-| Hebrew | Settings → **Appearance** → **Language** → **עברית** | Translates the interface text (sidebar, settings, panels, buttons, tooltips). Names such as Freehand, MCP, GitHub, Git, gh, `SKILL.md` and `AGENTS.md` stay in English. The desktop menus (File, Edit, View, Window, Help), the tray menu, the update and recovery dialogs and the **About Freehand** window follow the language too, and the menus change at once when you switch. The manual opens in Hebrew (`FREEHAND-MANUAL.he.md`), laid out right to left in its own window, with code and diagrams left to right; it falls back to English if the file is missing. The app's page is still laid out left to right (the composer box detects text direction as you type), and the conversation itself stays in English. |
+| Freehand Manual | **Help → Freehand Manual** (`F1`), or Settings → **Freehand Manual** → **Open the manual** | Opens this manual in a window of its own. It works offline: the Markdown viewer and its Mermaid diagrams are bundled with the app, nothing is loaded from the internet. The Contents list on the left and the `#` links jump within the page, web links open in your default browser, and the colours follow the app's theme (the window opens in it, with no white flash). |
+| Hebrew | Settings → **Appearance** → **Language** → **עברית** | Translates the interface text (sidebar, settings, panels, buttons, tooltips). Names such as Freehand, MCP, GitHub, Git, gh, `SKILL.md` and `AGENTS.md` stay in English. The desktop menus (File, Edit, View, Window, Help), the tray menu, the update and recovery dialogs and the **About Freehand** window follow the language too, and the menus change at once when you switch. Since 0.1.5-win.2 the whole page is laid out right to left, the sidebar on the right, and it changes at once when you switch. Code, paths, terminals and diagrams stay left to right, and each chat message follows its own text, so an English reply reads left to right. The manual opens in Hebrew (`FREEHAND-MANUAL.he.md`), right to left; it falls back to English if the file is missing. |
+| Themes | Settings → **Appearance** → **Theme** | Besides System, Light and Dark: **CAB Parchment**, a warm paper theme, and **Omarchy (Tokyo Night)**, a dark blue one, both with the colours of the ADADP CAB application. They colour the page, Settings, the dropdowns, the manual and its diagrams, and About. |
 
 ```mermaid
 flowchart TD
@@ -184,6 +185,7 @@ A release is named `<upstream version>-win.<n>` and tagged `v<version>`. For exa
 | 0.1.4-win.1 | 9 Dec 2026 | Based on FreeHand v0.1.4: the token-in-cookie security fix, math and image preview, undo that keeps your edits. The Windows patch is ported to its bundled-CLI MCP workers; `freehand acp` is not available yet |
 | 0.1.4-win.2 | 9 Dec 2026 | `freehand acp` (ACP sessions) works on Windows. Hebrew now covers the desktop menus, tray, dialogs and About window, 138 more interface strings, and a Hebrew manual (right to left in the viewer) |
 | 0.1.5-win.1 | 10 Dec 2026 | Based on FreeHand v0.1.5: fallback compaction, escape-sequence safety and better mouse copy in the terminal, a private `~/.freehand`, MCP and undo fixes. The Windows patch is ported; the private-home check no longer breaks Windows; Hebrew for the new compaction note |
+| 0.1.5-win.2 | 11 Dec 2026 | Interface release: the Guide opens dark with no white flash, Hebrew for every string, the page right to left in Hebrew, the CAB Parchment and Omarchy (Tokyo Night) themes, and a designed About window |
 
 ### Where data and secrets live
 
@@ -203,7 +205,7 @@ A release is named `<upstream version>-win.<n>` and tagged `v<version>`. For exa
 - The MCP installer runs the server's code, so add only servers you trust. Only stdio packages and remotes are supported, and a command guessed from a repository may need editing.
 - winget installs can ask for Windows permission, and Freehand may need a restart to see a newly installed tool.
 - Nothing is code-signed.
-- Hebrew is laid out right to left only in the manual window. The app's page and the native About and update dialogs are laid out left to right, and some longer explanatory paragraphs are still in English.
+- The native update and recovery message boxes are translated but laid out left to right. Dates are written the English way, and the model replies in whatever language it writes.
 
 ---
 
