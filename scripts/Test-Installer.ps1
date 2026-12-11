@@ -37,7 +37,7 @@ foreach ($f in @("LICENSE.txt", "NOTICE-UNOFFICIAL.txt", "THIRD_PARTY_NOTICES.tx
 # Help -> About Freehand and minimize to tray are in the app (the archive's header lists its files)
 $asar = [System.IO.File]::ReadAllBytes((Join-Path $dir "resources\app.asar"))
 $header = [System.Text.Encoding]::UTF8.GetString($asar, 0, [Math]::Min($asar.Length, 4MB))
-foreach ($f in @('"about.js"', '"tray.js"', '"themes.js"', '"about.html"', '"boot.js"', '"palette.css"', '"updater.js"', '"updatewindow.js"', '"update.html"')) { if (-not $header.Contains($f)) { throw "app.asar lacks windows/$f" } }
+foreach ($f in @('"about.js"', '"tray.js"', '"themes.js"', '"about.html"', '"boot.js"', '"palette.css"', '"updater.js"', '"updatewindow.js"', '"update.html"', '"startup.js"', '"whatsnew.js"', '"whatsnew.html"', '"releases.json"')) { if (-not $header.Contains($f)) { throw "app.asar lacks windows/$f" } }
 $feed = Get-Content -Raw (Join-Path $dir "resources\app-update.yml")
 if ($feed -notmatch "owner: saharben" -or $feed -notmatch "repo: freehand-windows") { throw "app-update.yml points elsewhere:`n$feed" }
 
@@ -176,6 +176,57 @@ Start-Sleep -Seconds 2
 if ($hebrewUi -ne 0) { throw "The Hebrew UI smoke test failed ($hebrewUi)" }
 if ($skillsUi -ne 0) { throw "The Settings -> Skills smoke test failed ($skillsUi)" }
 if ($manualUi -ne 0) { throw "The Freehand Manual smoke test failed ($manualUi)" }
+
+# The app started the way an update leaves it. Settings -> General -> Startup is put in state.json (maximized, then full screen,
+# then neither) together with an earlier recorded version, so What's new opens by itself on the first launch; its box (off
+# every time it opens) is ticked once, which must bring it back at the next launch, and unticked, which must not.
+Write-Host "==> Start maximized, start in full screen, and What's new after an update"
+$stateFile = Join-Path $env:APPDATA "$name\state.json"
+$env:SMOKE_SHOTS = Join-Path (Get-Location) "out\logs\startup-ui"
+New-Item -ItemType Directory -Force -Path $env:SMOKE_SHOTS | Out-Null
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type -Namespace Win2 -Name Native -MemberDefinition '[DllImport("user32.dll")] public static extern bool IsZoomed(System.IntPtr h);'
+function StartupRun([string] $Mode, [string] $Language, [bool] $FromEarlier, [string] $Expect, [string] $Tick) {
+  $s = Get-Content -Raw $stateFile | ConvertFrom-Json -AsHashtable
+  $s["startup"] = @{ maximized = ($Mode -eq "maximized"); fullscreen = ($Mode -eq "fullscreen") }
+  $s["language"] = $Language
+  if ($FromEarlier) { $s["whatsNew"] = @{ lastSeen = "0.1.5-win.3"; showNextLaunch = $false } }
+  [System.IO.File]::WriteAllText($stateFile, ($s | ConvertTo-Json -Depth 8), (New-Object System.Text.UTF8Encoding $false))
+  $port = 9334
+  Start-Process -FilePath $app.FullName -ArgumentList "--remote-debugging-port=$port" | Out-Null
+  $window = $null
+  for ($i = 0; $i -lt 90 -and -not $window; $i++) {
+    $window = Get-Process -Name $name -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -eq "Freehand" } | Select-Object -First 1
+    if (-not $window) { Start-Sleep -Milliseconds 500 }
+  }
+  if (-not $window) { throw "The app's window did not appear ($Mode)" }
+  Start-Sleep -Seconds 5
+  $zoomed = if ([Win2.Native]::IsZoomed($window.MainWindowHandle)) { "1" } else { "0" }
+  try {
+    $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+    $bmp.Save((Join-Path $env:SMOKE_SHOTS "desktop-$Mode-$Language-$Expect.png")); $g.Dispose(); $bmp.Dispose()
+  } catch { Write-Host "No desktop picture: $($_.Exception.Message)" }
+  & node (Join-Path $PSScriptRoot "smoke-startup.js") $port $Mode $zoomed $stateFile $Expect $Tick | Out-Host
+  $code = $LASTEXITCODE
+  Get-Process -Name $name -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  Get-Process -Name freehand -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  Start-Sleep -Seconds 3
+  return $code
+}
+$startupFailed = 0
+# 1: maximized, Hebrew, What's new opens (the box is left off) and is not asked for again
+# 2: full screen, English, What's new opens, the box is ticked
+# 3: no option, Hebrew: What's new comes back because of the box; it is closed with the box off
+# 4: nothing is shown any more
+foreach ($run in @(@("maximized", "he", $true, "1", "0"), @("fullscreen", "en", $true, "1", "1"), @("normal", "he", $false, "1", "0"), @("normal", "he", $false, "0", "0"))) {
+  Write-Host "--- start: $($run[0]), $($run[1]), What's new expected: $($run[3]), box ticked: $($run[4])"
+  if ((StartupRun $run[0] $run[1] $run[2] $run[3] $run[4]) -ne 0) { $startupFailed = 1 }
+}
+
+if ($startupFailed) { throw "The startup options / What's new smoke test failed" }
 
 Write-Host "==> Silent uninstall"
 $uninstaller = Get-ChildItem $dir -Filter "Uninstall*.exe" | Select-Object -First 1

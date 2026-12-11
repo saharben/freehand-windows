@@ -100,6 +100,14 @@ try {
   Copy-Item (Join-Path $repoRoot "docs\FREEHAND-MANUAL.md") (Join-Path $manualDir "FREEHAND-MANUAL.md") -Force
   Copy-Item (Join-Path $repoRoot "docs\FREEHAND-MANUAL.he.md") (Join-Path $manualDir "FREEHAND-MANUAL.he.md") -Force
 
+  # What's new (desktop\windows\whatsnew.js): the notes of every release, in English and Hebrew, live in this repository
+  # (whatsnew\releases.json) and are checked against CHANGELOG.md, then copied into the app like the manual
+  Step "Adding the What's new notes"
+  Run "check-whatsnew" { node (Join-Path $repoRoot "scripts\check-whatsnew.js") $Version } (Join-Path $Logs "whatsnew.log")
+  $newsDir = Join-Path $src "desktop\windows\whatsnew"
+  New-Item -ItemType Directory -Force -Path $newsDir | Out-Null
+  Copy-Item (Join-Path $repoRoot "whatsnew\releases.json") (Join-Path $newsDir "releases.json") -Force
+
   $env:PYTHONUTF8 = "1"
   Step "Installing Python dependencies (uv, Python 3.12)"
   Run "uv sync" { uv sync --python 3.12 --extra dev } (Join-Path $Logs "uv-sync.log")
@@ -112,7 +120,7 @@ try {
     Step "Required tests: the Windows port and the updater"
     Run "Windows port tests" { uv run --no-sync pytest -q -rs -p no:cacheprovider tests/test_windows_port.py tests/test_windows_no_console.py tests/test_windows_extras.py tests/test_windows_acp.py } (Join-Path $Logs "tests-required.log")
     Run "ACP tests (upstream's, on Windows)" { uv run --no-sync pytest -q -rs -p no:cacheprovider tests/test_acp.py tests/test_acp_mcp.py } (Join-Path $Logs "tests-acp.log")
-    Run "Updater tests" { node --test tests/desktop_updates_windows.js tests/desktop_updates.js tests/desktop_release_updates.js tests/desktop_about_windows.js tests/desktop_tray_windows.js tests/desktop_manual_windows.js tests/desktop_language_windows.js tests/web_hebrew.js tests/web_hebrew_complete.js tests/desktop_themes_windows.js tests/desktop_update_window_windows.js } (Join-Path $Logs "tests-required.log")
+    Run "Updater tests" { node --test tests/desktop_updates_windows.js tests/desktop_updates.js tests/desktop_release_updates.js tests/desktop_about_windows.js tests/desktop_tray_windows.js tests/desktop_manual_windows.js tests/desktop_language_windows.js tests/web_hebrew.js tests/web_hebrew_complete.js tests/desktop_themes_windows.js tests/desktop_update_window_windows.js tests/desktop_startup_windows.js tests/desktop_whatsnew_windows.js } (Join-Path $Logs "tests-required.log")
     if ($FullSuite) {
       Step "Upstream's whole suite (information only)"
       $ErrorActionPreference = "Continue"

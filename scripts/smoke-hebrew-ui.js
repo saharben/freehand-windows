@@ -5,7 +5,7 @@
 // shell must record it (that is what rebuilds the menus), the manual viewer must open in the page's dark theme with no
 // light first and show the Hebrew manual right to left with its diagrams drawn and its code left to right, and the About
 // window must open in Hebrew, right to left, wide and without a Close button, and close with Esc. The model selector
-// keeps a space after its icon; the update switches, the page's update notice and the update window (each state, en/he). Then the two themes the Windows build adds
+// keeps a space after its icon; the update switches, the page's update notice and the update window (each state, en/he); the startup options and What's new. Then the two themes the Windows build adds
 // (CAB Parchment, Omarchy) are put on the page and the windows. Saves pictures when SMOKE_SHOTS is set.
 //   node scripts/smoke-hebrew-ui.js <debugging port> <state.json of the desktop app>
 "use strict";
@@ -231,6 +231,59 @@ const HEBREW = "/[\\u0590-\\u05ff]/";
   };
   await updatesPart("he");
 
+  // Settings -> General -> Startup: both options off by default, never both, kept in state.json; What's new (Help ->
+  // What's new) lists every release in two sections, in the page's language, and closes with Esc
+  const startupPart = async (lang) => {
+    await page.evaluate(`void openSettings("defaults"); 1`);
+    await sleep(1500);
+    const rows = await page.evaluate(`[...document.querySelectorAll("dialog.settings .startup-setting")].map((r) => [r.querySelector("b").textContent, r.querySelector(".switch").getAttribute("aria-checked")])`);
+    check(`Settings -> General has both startup options, off by default (${lang})`, rows.length === 2 && rows.every((r) => r[1] === "false")
+      && (lang === "he" ? rows.every((r) => /[\u0590-\u05ff]/.test(r[0])) : /maximized/.test(rows[0][0]) && /full screen/.test(rows[1][0])), JSON.stringify(rows));
+    await page.evaluate(`document.querySelector(".startup-setting-slot")?.scrollIntoView({ block: "center" }); 1`);
+    await sleep(400);
+    await shot(page, lang === "he" ? "hebrew-settings-startup.png" : "settings-startup-en.png");
+    const kept = () => { try { return JSON.parse(fs.readFileSync(statePath, "utf8")).startup || null; } catch { return null; } };
+    const switches = `document.querySelectorAll("dialog.settings .startup-setting .switch")`;
+    const click = async (i) => { await page.evaluate(`${switches}[${i}].click(); 1`); await sleep(700); return page.evaluate(`[...${switches}].map((b) => b.getAttribute("aria-checked"))`); };
+    let now = await click(0);
+    check(`turning on "maximized" is kept (${lang})`, now.join() === "true,false" && kept() && kept().maximized === true && kept().fullscreen === false, `${now} ${JSON.stringify(kept())}`);
+    now = await click(1);
+    check(`turning on "full screen" turns "maximized" off (${lang})`, now.join() === "false,true" && kept().fullscreen === true && kept().maximized === false, `${now} ${JSON.stringify(kept())}`);
+    now = await click(1);
+    check(`and both are off again (${lang})`, now.join() === "false,false" && kept().fullscreen === false && kept().maximized === false, `${now} ${JSON.stringify(kept())}`);
+    await page.evaluate(`document.querySelector("dialog.settings")?.close(); 1`);
+  };
+  await startupPart("he");
+
+  const whatsNewPart = async (lang) => {
+    check("the page can open What's new", await page.evaluate("typeof window.freehandDesktop.openWhatsNew") === "function");
+    await page.evaluate("void window.freehandDesktop.openWhatsNew()");
+    const found = await target((t) => /whatsnew\.html/.test(t.url));
+    check(`What's new opened (${lang})`, Boolean(found));
+    if (!found) return;
+    const win = await connect(found.webSocketDebuggerUrl);
+    await sleep(1000);
+    const facts = await quick(win.evaluate(`({ dir: document.documentElement.dir, lang: document.documentElement.lang, query: location.search,
+      heading: document.getElementById("heading").textContent, versions: document.querySelectorAll("#versions button").length,
+      sections: document.querySelectorAll("#article section").length, again: document.getElementById("again").checked,
+      label: document.getElementById("again-label").textContent, buttons: [...document.querySelectorAll("button")].filter((b) => !b.closest("#versions")).length,
+      background: getComputedStyle(document.body).backgroundColor, flat: document.querySelectorAll("#article li").length })`), 5000) || {};
+    console.log(`  What's new (${lang}): ${JSON.stringify(facts)}`);
+    check(`What's new lists every release with two sections, in ${lang === "he" ? "Hebrew, right to left" : "English"}, its box off, no Close button`,
+      facts.versions >= 10 && facts.sections === 2 && facts.again === false && facts.buttons === 0 && /theme=/.test(facts.query || "")
+      && facts.dir === (lang === "he" ? "rtl" : "ltr") && (lang === "he" ? /[\u0590-\u05ff]/.test(facts.heading + facts.label) : /Show again on next launch/.test(facts.label)), JSON.stringify(facts));
+    await quick(shot(win, `whatsnew-${lang}-all.png`), 8000);
+    // a release based on a new upstream version shows the original Freehand's changes as well
+    const upstream = await quick(win.evaluate(`(() => { const b = [...document.querySelectorAll("#versions button")].find((x) => x.dataset.version === "0.1.5-win.1"); if (!b) return null;
+      b.click(); return new Promise((r) => setTimeout(() => r({ items: document.querySelectorAll("#article section:first-of-type li").length, text: document.querySelector("#article section:first-of-type").innerText.slice(0, 200) }), 300)); })()`), 5000);
+    check(`the first release based on a new upstream version lists the original Freehand's changes (${lang})`, upstream && upstream.items >= 2, JSON.stringify(upstream));
+    await quick(shot(win, `whatsnew-${lang}-upstream.png`), 8000);
+    check(`What's new closes with Escape (${lang})`, await escClose(win, /whatsnew\.html/));
+    const seen = (() => { try { return JSON.parse(fs.readFileSync(statePath, "utf8")).whatsNew || null; } catch { return null; } })();
+    check(`closing it records the version as seen, without asking for it again (${lang})`, seen && /^\d+\.\d+\.\d+-win\.\d+$/.test(seen.lastSeen) && seen.showNextLaunch === false, JSON.stringify(seen));
+  };
+  await whatsNewPart("he");
+
   // About: its own window, in Hebrew, right to left, in the page's theme; Esc closes it
   const about = async (name, closeWith) => {
     check("the page can open About", await page.evaluate("typeof window.freehandDesktop.openAbout") === "function");
@@ -289,6 +342,8 @@ const HEBREW = "/[\\u0590-\\u05ff]/";
   const aboutEn = await about("about-en", "Escape");
   await modelGap("model-selector-en");
   await updatesPart("en");
+  await startupPart("en");
+  await whatsNewPart("en");
   if (aboutEn) {
     check("About in English, left to right, in CAB Parchment", aboutEn.dir === "ltr" && /About Freehand|Version/.test(aboutEn.text)
       && /ADADP AI LTD/.test(aboutEn.text) && aboutEn.background === "rgb(238, 229, 213)", `${aboutEn.dir} ${aboutEn.background}`);

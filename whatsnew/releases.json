@@ -1,0 +1,329 @@
+{
+ "upstream": {
+  "0.1.3": {
+   "date": "2026-12-06",
+   "items": [
+    {
+     "kind": "added",
+     "en": "Cloud service presets: Amazon Bedrock, Azure OpenAI, Claude in Microsoft Foundry and Google Vertex AI, from the CLI or Settings → Models.",
+     "he": "הגדרות מוכנות לשירותי ענן: Amazon Bedrock, ‏Azure OpenAI, ‏Claude in Microsoft Foundry ו-Google Vertex AI, משורת הפקודה או מהגדרות ← מודלים."
+    },
+    {
+     "kind": "added",
+     "en": "Model lists per connection: choose which models each connection offers; new conversations group models by connection.",
+     "he": "רשימת מודלים לכל חיבור: בוחרים אילו מודלים כל חיבור מציע, ושיחות חדשות מקבצות את המודלים לפי חיבור."
+    },
+    {
+     "kind": "added",
+     "en": "Reasoning controls that match the service: each model offers the effort levels its service supports.",
+     "he": "בקרת חשיבה שמתאימה לשירות: כל מודל מציע את רמות המאמץ שהשירות שלו תומך בהן."
+    },
+    {
+     "kind": "added",
+     "en": "ChatGPT plan limits in Settings → Usage and beside the active service in the sidebar.",
+     "he": "מגבלות התוכנית של ChatGPT בהגדרות ← שימוש ולצד השירות הפעיל בסרגל הצדי."
+    },
+    {
+     "kind": "added",
+     "en": "Better search: Go anywhere shows the matching line of a conversation, and sidebar search highlights the words.",
+     "he": "חיפוש טוב יותר: מעבר מהיר מראה את השורה התואמת בשיחה, והחיפוש בסרגל הצדי מדגיש את המילים."
+    },
+    {
+     "kind": "added",
+     "en": "Slash commands, skills, /init and /review also work in headless mode (freehand -p).",
+     "he": "פקודות לוכסן, Skills,‏ /init ו-/review פועלים גם במצב ללא ממשק (freehand -p)."
+    },
+    {
+     "kind": "fixed",
+     "en": "Sturdier sessions: edited transcripts, atomic saves, undo next to a nested Git repository, string tool results for compatible gateways.",
+     "he": "הפעלות יציבות יותר: תמלולים שנערכו, שמירה אטומית, ביטול ליד מאגר Git מקונן, ותוצאות כלים כמחרוזות עבור שערים תואמים."
+    },
+    {
+     "kind": "fixed",
+     "en": "MCP, hooks, Markdown export, file suggestions with non-ASCII names, and reasoning settings for MiniMax and GLM models.",
+     "he": "תיקונים ב-MCP, ב-hooks, בייצוא Markdown, בהצעות קבצים עם שמות שאינם ASCII, ובהגדרות חשיבה למודלים של MiniMax ו-GLM."
+    }
+   ]
+  },
+  "0.1.4": {
+   "date": "2026-12-09",
+   "items": [
+    {
+     "kind": "security",
+     "en": "The browser interface no longer keeps its token in a cookie, where any other server on 127.0.0.1 could read it.",
+     "he": "הממשק בדפדפן כבר לא שומר את האסימון שלו בקובץ cookie, שבו כל שרת אחר ב-127.0.0.1 יכול היה לקרוא אותו."
+    },
+    {
+     "kind": "security",
+     "en": "freehand doctor hides the user name and password of a proxy address.",
+     "he": "freehand doctor מסתיר את שם המשתמש והסיסמה של כתובת פרוקסי."
+    },
+    {
+     "kind": "added",
+     "en": "ACP sessions: freehand acp runs Freehand inside an editor that speaks the Agent Client Protocol.",
+     "he": "הפעלות ACP: freehand acp מריץ את Freehand בתוך עורך שמדבר Agent Client Protocol."
+    },
+    {
+     "kind": "added",
+     "en": "Image preview steps through the images shown together, with arrows, Left and Right keys or a swipe.",
+     "he": "תצוגת התמונות עוברת בין התמונות שמוצגות יחד, בעזרת חצים, מקשי ימין ושמאל או החלקה."
+    },
+    {
+     "kind": "fixed",
+     "en": "GitHub Copilot sign-in can finish; model lists and sign-in work behind gateways that refuse requests without a User-Agent.",
+     "he": "אפשר לסיים התחברות ל-GitHub Copilot, ורשימות המודלים וההתחברות עובדות מאחורי שערים שחוסמים בקשות ללא User-Agent."
+    },
+    {
+     "kind": "fixed",
+     "en": "Undo and rewind take back only what the agent changed and keep your later edits.",
+     "he": "ביטול וחזרה לאחור מחזירים רק את מה שהסוכן שינה ומשאירים את העריכות שלכם."
+    },
+    {
+     "kind": "fixed",
+     "en": "The desktop app quits when its window is closed after a notice card; math in chat covers much more; files from other worktrees can be previewed.",
+     "he": "אפליקציית שולחן העבודה נסגרת כשסוגרים את החלון אחרי כרטיס התראה; נוסחאות בשיחה נתמכות הרבה יותר; אפשר להציג קבצים מעצי עבודה אחרים."
+    }
+   ]
+  },
+  "0.1.5": {
+   "date": "2026-12-10",
+   "items": [
+    {
+     "kind": "security",
+     "en": "Text shown in the terminal can no longer act on it: control sequences are removed from replies, commands and their output.",
+     "he": "טקסט שמוצג בטרמינל כבר לא יכול לפעול עליו: רצפי בקרה מוסרים מתשובות, מפקודות ומהפלט שלהן."
+    },
+    {
+     "kind": "security",
+     "en": "~/.freehand (FREEHAND_HOME) is private to your account.",
+     "he": "התיקייה ‎~/.freehand‎ (FREEHAND_HOME) פרטית לחשבון שלכם."
+    },
+    {
+     "kind": "changed",
+     "en": "A last-resort summary when automatic summaries are off and the context would no longer fit the model's window.",
+     "he": "סיכום מוצא אחרון כשסיכומים אוטומטיים כבויים וההקשר כבר לא ייכנס לחלון של המודל."
+    },
+    {
+     "kind": "fixed",
+     "en": "Copying with the mouse in the terminal keeps the text as written.",
+     "he": "העתקה בעכבר בטרמינל משמרת את הטקסט כפי שנכתב."
+    },
+    {
+     "kind": "fixed",
+     "en": "Undo of a case-only rename, a leftover index.lock, and persistent MCP servers that crashed are all handled; send_reasoning in config.json reaches new sessions.",
+     "he": "טופלו ביטול של שינוי שם שמשנה רק אותיות גדולות וקטנות, קובץ index.lock שנשאר, ושרתי MCP קבועים שקרסו; ‏send_reasoning ב-config.json מגיע להפעלות חדשות."
+    }
+   ]
+  }
+ },
+ "releases": [
+  {
+   "version": "0.1.5-win.4",
+   "date": "2026-12-11",
+   "base": "0.1.5",
+   "baseIsNew": false,
+   "items": [
+    {
+     "kind": "added",
+     "en": "Settings → General → Startup: Start Freehand maximized and Start Freehand in full screen, both off by default. If both are on, full screen wins; turning one on turns the other off.",
+     "he": "הגדרות ← כללי ← הפעלה: \"הפעלת Freehand כשהחלון מוגדל\" ו\"הפעלת Freehand במסך מלא\", שתיהן כבויות כברירת מחדל. אם שתיהן פועלות, מסך מלא קובע; הפעלת אחת מכבה את השנייה."
+    },
+    {
+     "kind": "added",
+     "en": "This What's new window, after an update and from Help → What's new, with the changes of the original Freehand and of this Windows build for every release since the one you came from.",
+     "he": "חלון \"מה חדש\" הזה, אחרי עדכון ומתוך עזרה ← מה חדש, עם השינויים של Freehand המקורי ושל גרסת Windows הזו לכל גרסה מאז הגרסה שממנה עדכנתם."
+    },
+    {
+     "kind": "changed",
+     "en": "The window's place is remembered better: it comes back where it was after full screen or maximizing, and stays on a screen that is still there.",
+     "he": "מיקום החלון נשמר טוב יותר: הוא חוזר למקומו אחרי מסך מלא או הגדלה, ומופיע על מסך שעדיין מחובר."
+    },
+    {
+     "kind": "changed",
+     "en": "The Freehand Guide, in English and Hebrew, covers the update settings and window, the model picker, About, the startup options and What's new.",
+     "he": "המדריך של Freehand, באנגלית ובעברית, מכסה את הגדרות החלון והעדכונים, בורר המודלים, אודות, אפשרויות ההפעלה ו\"מה חדש\"."
+    }
+   ]
+  },
+  {
+   "version": "0.1.5-win.3",
+   "date": "2026-12-11",
+   "base": "0.1.5",
+   "baseIsNew": false,
+   "items": [
+    {
+     "kind": "added",
+     "en": "Quiet updates like other desktop apps: a check at startup and every four hours, a background download, and a small Restart to update notice. The update is installed when you restart or quit.",
+     "he": "עדכונים שקטים כמו באפליקציות שולחן עבודה אחרות: בדיקה בהפעלה ופעם בארבע שעות, הורדה ברקע, והודעה קטנה \"הפעלה מחדש לעדכון\". העדכון מותקן בהפעלה מחדש או ביציאה."
+    },
+    {
+     "kind": "added",
+     "en": "Settings → General → Updates: Automatically check for updates and Automatically download updates in the background, both on by default.",
+     "he": "הגדרות ← כללי ← עדכונים: \"בדיקה אוטומטית של עדכונים\" ו\"הורדה אוטומטית של עדכונים ברקע\", שתיהן פועלות כברירת מחדל."
+    },
+    {
+     "kind": "added",
+     "en": "A designed update window (themed, right to left in Hebrew) instead of message boxes: checking, up to date, available, progress, ready and errors.",
+     "he": "חלון עדכונים מעוצב (בערכת הנושא, מימין לשמאל בעברית) במקום תיבות הודעה: בדיקה, מעודכן, זמין, התקדמות, מוכן ושגיאות."
+    },
+    {
+     "kind": "fixed",
+     "en": "Hebrew: the model selector keeps a space between a model's icon and its name.",
+     "he": "עברית: בורר המודלים משאיר רווח בין סמל המודל לשמו."
+    },
+    {
+     "kind": "changed",
+     "en": "About is wider, with no Close button; Esc and the title bar close it.",
+     "he": "החלון אודות רחב יותר וללא כפתור סגירה; Esc וסרגל הכותרת סוגרים אותו."
+    }
+   ]
+  },
+  {
+   "version": "0.1.5-win.2",
+   "date": "2026-12-11",
+   "base": "0.1.5",
+   "baseIsNew": false,
+   "items": [
+    {
+     "kind": "fixed",
+     "en": "The Freehand Guide, About and the main window open in the theme's colour with no white flash.",
+     "he": "המדריך, אודות והחלון הראשי נפתחים בצבע ערכת הנושא ללא הבהוב לבן."
+    },
+    {
+     "kind": "added",
+     "en": "Right-to-left layout in Hebrew for the whole interface, and Hebrew for every string, including long explanations.",
+     "he": "פריסה מימין לשמאל בעברית בכל הממשק, ועברית לכל מחרוזת, כולל הסברים ארוכים."
+    },
+    {
+     "kind": "added",
+     "en": "Two themes with the colours of the ADADP CAB application: CAB Parchment and Omarchy (Tokyo Night), in Settings → Appearance.",
+     "he": "שתי ערכות נושא בצבעי היישום ADADP CAB: קלף CAB ו-Omarchy (לילה בטוקיו), בהגדרות ← מראה."
+    },
+    {
+     "kind": "added",
+     "en": "About is a window of its own, designed like the Guide.",
+     "he": "אודות הוא חלון משלו, מעוצב כמו המדריך."
+    }
+   ]
+  },
+  {
+   "version": "0.1.5-win.1",
+   "date": "2026-12-10",
+   "base": "0.1.5",
+   "baseIsNew": true,
+   "items": [
+    {
+     "kind": "changed",
+     "en": "Based on Freehand v0.1.5; the Windows patch is ported to it.",
+     "he": "מבוסס על Freehand v0.1.5; תיקון Windows הועבר אליו."
+    }
+   ]
+  },
+  {
+   "version": "0.1.4-win.3",
+   "date": "2026-12-09",
+   "base": "0.1.4",
+   "baseIsNew": false,
+   "items": [
+    {
+     "kind": "fixed",
+     "en": "ACP: three bugs found by running upstream's ACP tests on Windows, including a client that stops reading holding the agent open.",
+     "he": "ACP: שלושה באגים שנמצאו בהרצת בדיקות ה-ACP של Freehand ב-Windows, בהם לקוח שמפסיק לקרוא ומחזיק את הסוכן פתוח."
+    }
+   ]
+  },
+  {
+   "version": "0.1.4-win.2",
+   "date": "2026-12-09",
+   "base": "0.1.4",
+   "baseIsNew": false,
+   "items": [
+    {
+     "kind": "added",
+     "en": "ACP works on Windows.",
+     "he": "ACP עובד ב-Windows."
+    },
+    {
+     "kind": "added",
+     "en": "Hebrew is more complete: the menus, the tray, the dialogs and a Hebrew Guide.",
+     "he": "העברית שלמה יותר: התפריטים, מגש המערכת, החלונות ומדריך בעברית."
+    }
+   ]
+  },
+  {
+   "version": "0.1.4-win.1",
+   "date": "2026-12-09",
+   "base": "0.1.4",
+   "baseIsNew": true,
+   "items": [
+    {
+     "kind": "changed",
+     "en": "Based on Freehand v0.1.4; the Windows patch is ported to it.",
+     "he": "מבוסס על Freehand v0.1.4; תיקון Windows הועבר אליו."
+    }
+   ]
+  },
+  {
+   "version": "0.1.3-win.4",
+   "date": "2026-12-09",
+   "base": "0.1.3",
+   "baseIsNew": false,
+   "items": [
+    {
+     "kind": "added",
+     "en": "Help → Freehand Manual (F1): the Guide in a window of its own, offline.",
+     "he": "עזרה ← המדריך של Freehand (F1): המדריך בחלון משלו, ללא אינטרנט."
+    },
+    {
+     "kind": "added",
+     "en": "Hebrew in Settings → Appearance → Language.",
+     "he": "עברית בהגדרות ← מראה ← שפה."
+    }
+   ]
+  },
+  {
+   "version": "0.1.3-win.3",
+   "date": "2026-12-09",
+   "base": "0.1.3",
+   "baseIsNew": false,
+   "items": [
+    {
+     "kind": "fixed",
+     "en": "Settings → Skills → Import… no longer loads a .zip as text; it goes to the skill installer.",
+     "he": "הגדרות ← Skills ← ייבוא… כבר לא טוען קובץ zip כטקסט; הוא עובר למתקין ה-Skills."
+    }
+   ]
+  },
+  {
+   "version": "0.1.3-win.2",
+   "date": "2026-12-09",
+   "base": "0.1.3",
+   "baseIsNew": false,
+   "items": [
+    {
+     "kind": "added",
+     "en": "Minimize to tray on close, Help → About, Settings → GitHub, MCP servers from the registry or a repository, and installing skills.",
+     "he": "מזעור למגש בסגירה, עזרה ← אודות, הגדרות ← GitHub, שרתי MCP מהרישום או ממאגר, והתקנת Skills."
+    },
+    {
+     "kind": "fixed",
+     "en": "No console window flashes at startup; the model picker no longer lists models twice; dropdowns are readable in the dark theme.",
+     "he": "אין הבהוב של חלון קונסולה בהפעלה; בורר המודלים לא מציג מודלים פעמיים; רשימות נפתחות קריאות בערכת הנושא הכהה."
+    }
+   ]
+  },
+  {
+   "version": "0.1.3-win.1",
+   "date": "2026-12-09",
+   "base": "0.1.3",
+   "baseIsNew": true,
+   "items": [
+    {
+     "kind": "added",
+     "en": "The first native Windows build of Freehand: the CLI, the background server and the desktop app, without WSL.",
+     "he": "גרסת Windows ילידית ראשונה של Freehand: שורת הפקודה, שרת הרקע ואפליקציית שולחן העבודה, ללא WSL."
+    }
+   ]
+  }
+ ]
+}

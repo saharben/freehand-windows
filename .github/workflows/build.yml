@@ -85,7 +85,7 @@ jobs:
           node-version: "22"
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Our own script tests
-        run: node --test scripts/next-version.test.js
+        run: node --test scripts/next-version.test.js scripts/check-whatsnew.test.js
       - name: Build (patch, tests, PyInstaller, electron-builder --publish never)
         run: >
           ./scripts/Build-FreehandWindows.ps1 -Ref $env:UPSTREAM_TAG -Version $env:VERSION

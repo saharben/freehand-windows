@@ -2,6 +2,23 @@
 
 Changes in the unofficial Windows build. Upstream's own changes are in [FreeHand's changelog](https://github.com/microsoft/FreeHand/blob/main/CHANGELOG.md). Versions are `<upstream>-win.<n>` (see the README).
 
+## [0.1.5-win.4] - 2026-12-11
+
+Still based on FreeHand v0.1.5.
+
+### Added
+- **Startup options.** **Settings → General → Startup** has two switches, both off by default and kept for the next start: **Start Freehand maximized** and **Start Freehand in full screen**. They cannot both apply: turning one on turns the other off, and if a hand-edited `state.json` has both, full screen wins. The window is still created hidden in the theme's colour and shown once its page has drawn, already maximized or in full screen, so nothing flashes. F11 leaves full screen.
+- **What's new window**, modelled on the What's new dialog of ADADP CAB. It opens by itself on the first launch after an update (a moment after the window is up) and from **Help → What's new** (and Settings → About → What's new). It is designed like About and the update window: themed, right to left in Hebrew, no flash, with no Close button (Esc and the title bar close it).
+  - For every release since the version you came from it lists two sections: **the original Freehand's changes** (microsoft/FreeHand's release notes, shown with the first release based on each upstream version) and **this Windows build's changes**: added, changed, fixed. From the menu it lists every release. The versions are in a column beside the notes, as in CAB.
+  - The notes are `whatsnew/releases.json` in this repository, in English and Hebrew, copied into the app by the build; `scripts/check-whatsnew.js` fails the build if it does not match this changelog.
+  - The footer checkbox **Show again on next launch** is off every time the window opens, as in CAB. Closing the window in any way records that this version's notes were seen, so they come up once; ticking the box first makes them come up again at the next launch.
+  - An install that has no record of the version it came from (0.1.5-win.3 kept none) is taken to come from 0.1.5-win.3; a new install shows nothing.
+
+### Changed
+- **The window's place is kept better.** The saved place is checked against the screens that are connected (a window left on an unplugged screen opens on the main one, and a size larger than the screen is cut down), and what is remembered when you close the window is where it was as an ordinary window, so un-maximizing or leaving full screen brings it back where you had it.
+- **The Freehand Guide** (English and Hebrew) now covers the update settings, window and notice, the model picker, About, the startup options and What's new.
+- Tests: `tests/desktop_startup_windows.js` and `tests/desktop_whatsnew_windows.js` (the two options and their exclusion, the saved place, when What's new shows and what the box does, the window, the notes in both languages) and `scripts/check-whatsnew.test.js`. The installer smoke test pictures the two new switches, What's new in Hebrew and English, and starts the app maximized and in full screen (with a recorded earlier version, so What's new opens on its own).
+
 ## [0.1.5-win.3] - 2026-12-11
 
 Still based on FreeHand v0.1.5.
