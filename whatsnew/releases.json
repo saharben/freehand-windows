@@ -31,7 +31,7 @@
     {
      "kind": "added",
      "en": "Slash commands, skills, /init and /review also work in headless mode (freehand -p).",
-     "he": "פקודות לוכסן, Skills,‏ /init ו-/review פועלים גם במצב ללא ממשק (freehand -p)."
+     "he": "פקודות לוכסן, Skills,‏ ⁦/init⁩ ו-⁦/review⁩ פועלים גם במצב ללא ממשק (⁦freehand -p⁩)."
     },
     {
      "kind": "fixed",
@@ -51,17 +51,17 @@
     {
      "kind": "security",
      "en": "The browser interface no longer keeps its token in a cookie, where any other server on 127.0.0.1 could read it.",
-     "he": "הממשק בדפדפן כבר לא שומר את האסימון שלו בקובץ cookie, שבו כל שרת אחר ב-127.0.0.1 יכול היה לקרוא אותו."
+     "he": "הממשק בדפדפן כבר לא שומר את האסימון שלו בקובץ cookie, שבו כל שרת אחר ב-⁦127.0.0.1⁩ יכול היה לקרוא אותו."
     },
     {
      "kind": "security",
      "en": "freehand doctor hides the user name and password of a proxy address.",
-     "he": "freehand doctor מסתיר את שם המשתמש והסיסמה של כתובת פרוקסי."
+     "he": "⁦freehand doctor⁩ מסתיר את שם המשתמש והסיסמה של כתובת פרוקסי."
     },
     {
      "kind": "added",
      "en": "ACP sessions: freehand acp runs Freehand inside an editor that speaks the Agent Client Protocol.",
-     "he": "הפעלות ACP: freehand acp מריץ את Freehand בתוך עורך שמדבר Agent Client Protocol."
+     "he": "הפעלות ACP: ⁦freehand acp⁩ מריץ את Freehand בתוך עורך שמדבר Agent Client Protocol."
     },
     {
      "kind": "added",
@@ -71,7 +71,7 @@
     {
      "kind": "fixed",
      "en": "GitHub Copilot sign-in can finish; model lists and sign-in work behind gateways that refuse requests without a User-Agent.",
-     "he": "אפשר לסיים התחברות ל-GitHub Copilot, ורשימות המודלים וההתחברות עובדות מאחורי שערים שחוסמים בקשות ללא User-Agent."
+     "he": "אפשר לסיים התחברות ל-GitHub Copilot, ורשימות המודלים וההתחברות עובדות מאחורי שערים שחוסמים בקשות ללא ⁦User-Agent⁩."
     },
     {
      "kind": "fixed",
@@ -96,7 +96,7 @@
     {
      "kind": "security",
      "en": "~/.freehand (FREEHAND_HOME) is private to your account.",
-     "he": "התיקייה ‎~/.freehand‎ (FREEHAND_HOME) פרטית לחשבון שלכם."
+     "he": "התיקייה ⁦~/.freehand⁩ (⁦FREEHAND_HOME⁩) פרטית לחשבון שלכם."
     },
     {
      "kind": "changed",
@@ -111,7 +111,7 @@
     {
      "kind": "fixed",
      "en": "Undo of a case-only rename, a leftover index.lock, and persistent MCP servers that crashed are all handled; send_reasoning in config.json reaches new sessions.",
-     "he": "טופלו ביטול של שינוי שם שמשנה רק אותיות גדולות וקטנות, קובץ index.lock שנשאר, ושרתי MCP קבועים שקרסו; ‏send_reasoning ב-config.json מגיע להפעלות חדשות."
+     "he": "טופלו ביטול של שינוי שם שמשנה רק אותיות גדולות וקטנות, קובץ ⁦index.lock⁩ שנשאר, ושרתי MCP קבועים שקרסו; ‏⁦send_reasoning⁩ ב-⁦config.json⁩ מגיע להפעלות חדשות."
     }
    ]
   }

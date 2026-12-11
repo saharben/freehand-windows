@@ -2233,10 +2233,10 @@ index 0000000..2388b08
 +module.exports = { createUpdateWindow, updateWords, localized, WORDS, UPDATE_DIR };
 diff --git a/desktop/windows/whatsnew.js b/desktop/windows/whatsnew.js
 new file mode 100644
-index 0000000..a8713ce
+index 0000000..6e6b196
 --- /dev/null
 +++ b/desktop/windows/whatsnew.js
-@@ -0,0 +1,163 @@
+@@ -0,0 +1,165 @@
 +// What's new (the unofficial Windows build): a window of its own, designed like About and the update window, that opens
 +// on the first launch after an update and from Help -> What's new. It follows ADADP CAB's What's new dialog: the
 +// versions on one side, a release's changes on the other, and a footer checkbox, "Show again on next launch", which is
@@ -2261,7 +2261,7 @@ index 0000000..a8713ce
 +const ASSUMED_FROM = "0.1.5-win.3";
 +
 +const WORDS = {
-+  title: "What's new in Freehand", subtitleSince: "Changes since the version you came from.",
++  title: "What's new in Freehand", windowTitle: "What's new", subtitleSince: "Changes since the version you came from.",
 +  subtitleAll: "Changes in every release of this Windows build.", versions: "Release versions", loading: "Loading changes…",
 +  upstream: "The original Freehand (Microsoft)", port: "This Windows build",
 +  upstreamNew: "Freehand {v}, released {d}", upstreamNone: "No changes in the original Freehand: this release is still based on Freehand {v}.",
@@ -2363,7 +2363,9 @@ index 0000000..a8713ce
 +  ipcMain.handle("whatsnew-again", (event, value) => { trusted(event); again = value === true; return again; });
 +  ipcMain.handle("whatsnew-ready", (event) => { trusted(event); if (!window.isVisible()) window.show(); return true; });
 +  const acknowledge = () => {
-+    try { remember({ whatsNew: acknowledged(readState().whatsNew, currentVersion, again, shown && shown.from) }); } catch { /* not worth stopping for */ }
++    try { remember({ whatsNewDebug: { at: new Date().toISOString(), again, from: shown && shown.from } }); } catch { /* temporary */ }
++    try { remember({ whatsNew: acknowledged(readState().whatsNew, currentVersion, again, shown && shown.from) }); }
++    catch (error) { try { remember({ whatsNewError: String(error && error.message || error) }); } catch { /* not worth stopping for */ } }
 +  };
 +  return {
 +    // mode "since" opens with the releases after `from`, as an update does; "all" lists every release, from the menu
@@ -2375,7 +2377,7 @@ index 0000000..a8713ce
 +      const parent = getParent ? getParent() : null;
 +      window = new BrowserWindow({
 +        width: WIDTH, height: HEIGHT, useContentSize: true, resizable: false, minimizable: false, maximizable: false,
-+        fullscreenable: false, title: t(WORDS.title, language()), icon, show: false, autoHideMenuBar: true,
++        fullscreenable: false, title: t(WORDS.windowTitle, language()), icon, show: false, autoHideMenuBar: true,
 +        backgroundColor: look.background, ...(parent && !parent.isDestroyed() ? { parent } : {}),
 +        webPreferences: { preload: path.join(WHATSNEW_DIR, "preload.js"), contextIsolation: true, sandbox: true,
 +          nodeIntegration: false, spellcheck: false },
@@ -2504,7 +2506,7 @@ index 0000000..13a6e16
 +</html>
 diff --git a/desktop/windows/whatsnew/whatsnew.js b/desktop/windows/whatsnew/whatsnew.js
 new file mode 100644
-index 0000000..2c3b559
+index 0000000..2a00cd6
 --- /dev/null
 +++ b/desktop/windows/whatsnew/whatsnew.js
 @@ -0,0 +1,83 @@
@@ -2585,7 +2587,7 @@ index 0000000..2c3b559
 +    words = info.words; view = info.view || { mode: "all", releases: [] };
 +    const root = document.documentElement;
 +    root.lang = words.lang; root.dir = words.dir; root.dataset.dir = words.dir;
-+    document.title = words.title;
++    document.title = words.windowTitle;
 +    if (info.icon) { $("icon").src = info.icon; $("icon").hidden = false; }
 +    render();
 +    requestAnimationFrame(() => requestAnimationFrame(() => window.freehandWhatsNew.ready().catch(() => {})));
@@ -10755,7 +10757,7 @@ index 0000000..759549c
 +});
 diff --git a/tests/desktop_whatsnew_windows.js b/tests/desktop_whatsnew_windows.js
 new file mode 100644
-index 0000000..56ced0f
+index 0000000..dd56722
 --- /dev/null
 +++ b/tests/desktop_whatsnew_windows.js
 @@ -0,0 +1,170 @@
@@ -10868,7 +10870,7 @@ index 0000000..56ced0f
 +  const w = await win.open({ mode: "since", from: "0.1.5-win.3" });
 +  assert.equal(made[0].options.show, false);
 +  assert.equal(made[0].options.backgroundColor, "#1a1b26");
-+  assert.equal(made[0].options.title, "מה חדש ב-Freehand");
++  assert.equal(made[0].options.title, "מה חדש", "no Latin name in the native title bar: it would be reordered");
 +  assert.deepEqual(made[0].loaded.options.query, { theme: "dark", palette: "omarchy", lang: "he", dir: "rtl" });
 +  assert.match(made[0].loaded.file, /whatsnew[\\/]whatsnew\.html$/);
 +  const event = { sender: w.webContents };
@@ -10896,7 +10898,7 @@ index 0000000..56ced0f
 +  third.close();
 +  assert.deepEqual(state.whatsNew, { lastSeen: "0.1.5-win.4", showNextLaunch: false });
 +  const en = await make("en").open();
-+  assert.equal(made.at(-1).options.title, "What's new in Freehand");
++  assert.equal(made.at(-1).options.title, "What's new");
 +  assert.equal(made.at(-1).options.backgroundColor, "#1a1b26");
 +  en.close();
 +});

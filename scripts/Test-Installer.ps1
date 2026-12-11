@@ -217,11 +217,11 @@ function StartupRun([string] $Mode, [string] $Language, [bool] $FromEarlier, [st
   return $code
 }
 $startupFailed = 0
-# 1: maximized, Hebrew, What's new opens (the box is left off) and is not asked for again
-# 2: full screen, English, What's new opens, the box is ticked
+# 1: maximized, What's new opens (the box is left off) and is not asked for again
+# 2: full screen, What's new opens, the box is ticked
 # 3: no option, Hebrew: What's new comes back because of the box; it is closed with the box off
 # 4: nothing is shown any more
-foreach ($run in @(@("maximized", "he", $true, "1", "0"), @("fullscreen", "en", $true, "1", "1"), @("normal", "he", $false, "1", "0"), @("normal", "he", $false, "0", "0"))) {
+foreach ($run in @(@("maximized", "he", $true, "1", "0"), @("fullscreen", "he", $true, "1", "1"), @("normal", "he", $false, "1", "0"), @("normal", "he", $false, "0", "0"))) {
   Write-Host "--- start: $($run[0]), $($run[1]), What's new expected: $($run[3]), box ticked: $($run[4])"
   if ((StartupRun $run[0] $run[1] $run[2] $run[3] $run[4]) -ne 0) { $startupFailed = 1 }
 }

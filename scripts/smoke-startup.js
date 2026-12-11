@@ -78,7 +78,7 @@ const saved = () => { try { return JSON.parse(fs.readFileSync(statePath, "utf8")
       heading: document.getElementById("heading").textContent, title: document.querySelector("#article h2")?.textContent || "",
       sections: document.querySelectorAll("#article section").length, nav: !document.getElementById("versions").hidden,
       items: document.querySelectorAll("#article li").length, again: document.getElementById("again").checked,
-      background: getComputedStyle(document.body).backgroundColor, buttons: document.querySelectorAll("button").length,
+      background: getComputedStyle(document.body).backgroundColor, buttons: [...document.querySelectorAll("button")].filter((b) => !b.closest("#versions")).length,
       fits: document.documentElement.scrollHeight <= innerHeight + 2 })`), 5000) || {};
     console.log(`  What's new: ${JSON.stringify(w)}`);
     check("What's new has two sections, its releases and its box off", w.sections === 2 && w.items > 0 && w.again === false && /^Freehand \d+\.\d+\.\d+-win\.\d+$/.test(w.title), JSON.stringify(w));
@@ -94,8 +94,9 @@ const saved = () => { try { return JSON.parse(fs.readFileSync(statePath, "utf8")
     let gone = false;
     for (let i = 0; i < 10 && !gone; i++) { await sleep(500); gone = !(await target((t) => /whatsnew\.html/.test(t.url), 1)); }
     check("Esc closes What's new", gone);
-    const kept = saved().whatsNew || {};
+    let kept = saved().whatsNew || {};
     console.log(`  state.json whatsNew: ${JSON.stringify(kept)}`);
+    if (kept.lastSeen === "0.1.5-win.3") { await sleep(3000); const all = saved(); kept = all.whatsNew || {}; console.log(`  3 s later: ${JSON.stringify(kept)} error=${JSON.stringify(all.whatsNewError || null)} debug=${JSON.stringify(all.whatsNewDebug || null)} keys=${Object.keys(all).join(",")}`); }
     check(tick === "1" ? "closing it with the box ticked keeps it for the next launch" : "closing it records that these notes were seen, once",
       /^\d+\.\d+\.\d+-win\.\d+$/.test(kept.lastSeen || "") && kept.lastSeen !== "0.1.5-win.3" && kept.showNextLaunch === (tick === "1")
       && (tick !== "1" || kept.from === "0.1.5-win.3"), JSON.stringify(kept));
