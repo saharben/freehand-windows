@@ -2,6 +2,25 @@
 
 Changes in the unofficial Windows build. Upstream's own changes are in [FreeHand's changelog](https://github.com/microsoft/FreeHand/blob/main/CHANGELOG.md). Versions are `<upstream>-win.<n>` (see the README).
 
+## [0.1.5-win.3] - 2026-12-11
+
+Still based on FreeHand v0.1.5.
+
+### Added
+- **Updates the way desktop apps do them.** Freehand checks for a new release quietly when it starts and every four hours, downloads it in the background, and then shows a small notice above the sidebar's footer: **Update ready** with **Restart to update**. The update is installed (silently) when you click it, or when you quit Freehand. Nothing interrupts you with a message box.
+  - **Settings → General → Updates** has two switches, both on by default and kept for the next start: **Automatically check for updates** and **Automatically download updates in the background**. With downloads off, the notice says **Update available** and offers **Download**.
+  - **The update window.** **Help → Check for Updates…**, the tray's **Check for Updates…** and Settings' **Check for updates…** open a window designed like About, in the theme and in Hebrew right to left, with no flash. It shows checking, up to date, an update with its version and notes (**Download**, **Later**, **Release notes**), the download's progress, **Restart to update**, or what went wrong with **Try again** and **Open download page**. It replaces the system message boxes of the old flow, including the "install it manually" fallback.
+  - The installer runs only when the local service is idle: it is stopped first (drafts are saved), because the installer has to replace it. If tasks are running, **Restart to update** says so and the update is kept; quitting then leaves it for next time.
+  - Releases are found exactly as before (this repository's GitHub releases, `latest.yml`, the installer's SHA-512), so 0.1.5-win.2 and older builds get this release through their old flow.
+- Tests: `tests/desktop_update_window_windows.js` (the switches and their defaults, the schedule, every state, install on restart or quit only when the service is idle, the update window, and that a win.2 build finds this release). The Hebrew smoke test pictures the update window in each state in English and Hebrew, the page's notice and the switches, and checks that turning a switch off is kept in `state.json`.
+
+### Fixed
+- **Hebrew: the model selector had no space between a model's icon and its name** (in the model list and in the composer's chip). The icon was caught by a left-to-right rule meant for code, so its margin fell on the wrong side. It now keeps its space in both directions; English is unchanged.
+
+### Changed
+- **About is wider (740 px) and has no Close button.** Every line fits without a word or two wrapping (the disclaimer is one sentence per line), in English and Hebrew; the window takes the height of what it shows. `Esc` and the title bar's close button close it.
+- Hebrew disclaimer reworded so the two Latin names no longer run into each other across the line.
+
 ## [0.1.5-win.2] - 2026-12-11
 
 Still based on FreeHand v0.1.5. This release is about the interface.

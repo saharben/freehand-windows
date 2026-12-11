@@ -4,7 +4,8 @@
 // the page is switched to Hebrew and must read right to left (dir=rtl, the sidebar on the right, code left to right), the
 // shell must record it (that is what rebuilds the menus), the manual viewer must open in the page's dark theme with no
 // light first and show the Hebrew manual right to left with its diagrams drawn and its code left to right, and the About
-// window must open in Hebrew, right to left, and close with Esc and with Close. Then the two themes the Windows build adds
+// window must open in Hebrew, right to left, wide and without a Close button, and close with Esc. The model selector
+// keeps a space after its icon; the update switches, the page's update notice and the update window (each state, en/he). Then the two themes the Windows build adds
 // (CAB Parchment, Omarchy) are put on the page and the windows. Saves pictures when SMOKE_SHOTS is set.
 //   node scripts/smoke-hebrew-ui.js <debugging port> <state.json of the desktop app>
 "use strict";
@@ -46,7 +47,7 @@ async function connect(url) {
 }
 // a call into a window that closes itself may never be answered: wait a little, then go on
 const quick = (promise, ms = 2000) => Promise.race([Promise.resolve(promise).catch(() => {}), sleep(ms)]);
-setTimeout(() => { console.error("FAIL: the Hebrew UI smoke test took more than 5 minutes"); process.exit(1); }, 300000);
+setTimeout(() => { console.error("FAIL: the Hebrew UI smoke test took more than 9 minutes"); process.exit(1); }, 540000);
 
 async function shot(client, name) {
   if (!process.env.SMOKE_SHOTS) return;
@@ -134,6 +135,102 @@ const HEBREW = "/[\\u0590-\\u05ff]/";
     await sleep(1000);
   }
 
+  // Esc into a window of the Windows build's own; true once it has gone
+  const escClose = async (win, pattern) => {
+    await quick(win.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 }));
+    await quick(win.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 }), 500);
+    win.close();
+    let gone = false;
+    for (let i = 0; i < 10 && !gone; i++) { await sleep(500); gone = !(await target((t) => pattern.test(t.url), 1)); }
+    return gone;
+  };
+
+  // the model selector: a brand icon keeps its space from the model's name, in both directions
+  const modelGap = async (name) => {
+    const facts = await page.evaluate(`(() => { modelIcons.set("smoke-model", "openai");
+      document.querySelector(".pop.models.smoke")?.remove();
+      const pop = document.createElement("div"); pop.className = "pop models smoke";
+      pop.style.cssText = "position: fixed; top: 120px; inset-inline-start: 50%; width: 300px; z-index: 50";
+      pop.innerHTML = '<div class="model-list"><button type="button"></button><button type="button"></button></div>';
+      const [one, two] = pop.querySelectorAll("button");
+      one.append(modelName("smoke-model", "GPT-6.2 Sol")); two.append(modelName("smoke-model", "GPT-6.2 Sol Mini"));
+      document.body.append(pop);
+      const chip = document.getElementById("model");
+      if (chip) { chip.hidden = false; chip.style.display = "inline-flex"; const effort = document.createElement("span"); effort.className = "effort";
+        effort.textContent = document.documentElement.lang === "he" ? "בינוני" : "Medium"; chip.replaceChildren(modelName("smoke-model", "GPT-6.2 Sol"), effort); }
+      const gap = (root) => { const logo = root.querySelector(".model-logo"); if (!logo) return null;
+        const text = [...root.querySelector(".name").childNodes].find((n) => n.nodeType === 3); const r = document.createRange(); r.selectNodeContents(text);
+        const a = logo.getBoundingClientRect(), b = r.getBoundingClientRect();
+        return Math.round(a.left >= b.right ? a.left - b.right : b.left - a.right); };
+      return { list: gap(one), chip: chip ? gap(chip) : null, dir: document.documentElement.dir }; })()`);
+    await sleep(600);       // the icon itself is fetched
+    check(`the model selector keeps a space between the icon and the name (${name})`, facts.list >= 4 && (facts.chip === null || facts.chip >= 4), JSON.stringify(facts));
+    await shot(page, `${name}.png`);
+    await page.evaluate(`document.querySelector(".pop.models.smoke")?.remove(); 1`);
+  };
+  await modelGap("hebrew-model-selector");
+
+  // updates: Settings -> General's two switches (on by default, kept in state.json), the page's notice, and the update
+  // window in every state; the real check runs first (this build is the newest, so it is up to date or says why not)
+  const updatesPart = async (lang) => {
+    if (lang === "he") {
+      await page.evaluate(`void openSettings("defaults"); 1`);
+      await sleep(1500);
+      const rows = await page.evaluate(`[...document.querySelectorAll("dialog.settings .update-setting")].map((r) => [r.querySelector("b").textContent, r.querySelector(".switch").getAttribute("aria-checked")])`);
+      check("Settings -> General has both update switches, on by default, in Hebrew", rows.length === 2 && rows.every((r) => r[1] === "true" && /[\u0590-\u05ff]/.test(r[0])), JSON.stringify(rows));
+      await page.evaluate(`document.querySelector(".update-setting-slot")?.scrollIntoView({ block: "center" }); 1`);
+      await sleep(400);
+      await shot(page, "hebrew-settings-updates.png");
+      await page.evaluate(`document.querySelectorAll("dialog.settings .update-setting .switch")[1].click(); 1`);
+      await sleep(800);
+      const saved = await page.evaluate("window.freehandDesktop.updateSettings()");
+      let kept = null;
+      try { kept = JSON.parse(fs.readFileSync(statePath, "utf8")).updates || null; } catch { /* checked below */ }
+      check("turning off automatic downloads is kept (the shell and state.json)", saved.autoDownload === false && saved.autoCheck === true
+        && kept && kept.autoDownload === false, `${JSON.stringify(saved)} ${JSON.stringify(kept)}`);
+      await page.evaluate("window.freehandDesktop.setUpdateSettings({ autoDownload: true })");
+      check("and turning it on again", (await page.evaluate("window.freehandDesktop.updateSettings()")).autoDownload === true);
+      await page.evaluate(`document.querySelector("dialog.settings")?.close(); 1`);
+      for (const [state, file] of [[{ phase: "ready", version: "0.1.6-win.1", settings: { autoDownload: true } }, "hebrew-update-notice.png"],
+        [{ phase: "available", version: "0.1.6-win.1", settings: { autoDownload: false } }, "hebrew-update-notice-download.png"]]) {
+        await page.evaluate(`window.freehandUpdateNotice.show(${JSON.stringify(state)}); 1`);
+        await sleep(400);
+        const notice = await page.evaluate(`document.querySelector(".update-notice")?.innerText || ""`);
+        check(`the page's notice: ${state.phase}`, state.phase === "ready" ? /הפעלה מחדש לעדכון/.test(notice) : /הורדה/.test(notice), notice.replace(/\n/g, " | "));
+        await shot(page, file);
+      }
+      await page.evaluate(`window.freehandUpdateNotice.show({ phase: "none" }); 1`);
+    }
+    check("the page can open the update window", await page.evaluate("typeof window.freehandDesktop.openUpdates") === "function");
+    await page.evaluate("void window.freehandDesktop.openUpdates()");
+    const found = await target((t) => /update\.html/.test(t.url));
+    check(`the update window opened (${lang})`, Boolean(found));
+    if (!found) return;
+    const win = await connect(found.webSocketDebuggerUrl);
+    let phase = "checking";
+    for (let i = 0; i < 60 && /checking|idle/.test(phase); i++) { await sleep(500); phase = await quick(win.evaluate(`document.getElementById("update").dataset.phase`), 3000) || phase; }
+    const real = await quick(win.evaluate(`({ dir: document.documentElement.dir, lang: document.documentElement.lang, query: location.search,
+      heading: document.getElementById("heading").textContent, detail: document.getElementById("detail").textContent,
+      background: getComputedStyle(document.body).backgroundColor })`), 5000) || {};
+    console.log(`  update window (${lang}): ${phase} ${JSON.stringify(real)}`);
+    check(`the update window is in ${lang === "he" ? "Hebrew, right to left" : "English"}, in the theme, and finished its check`,
+      real.dir === (lang === "he" ? "rtl" : "ltr") && /theme=/.test(real.query || "") && ["none", "error", "available", "downloading", "ready"].includes(phase),
+      `${phase} ${real.dir} ${real.query}`);
+    await quick(shot(win, `update-${lang}-${phase}.png`), 8000);
+    const NOTES = "## Added\n- Updates are checked and downloaded quietly, and installed when you restart or quit.\n- Settings -> General: two switches for them.\n## Fixed\n- The model selector keeps a space after its icon.";
+    for (const s of [{ phase: "checking" }, { phase: "none" }, { phase: "available", version: "0.1.6-win.1", notes: NOTES },
+      { phase: "downloading", version: "0.1.6-win.1", notes: NOTES, percent: 42, transferred: 62914560, total: 149711181 },
+      { phase: "ready", version: "0.1.6-win.1", notes: NOTES }, { phase: "error", reason: "download", detail: "net::ERR_CONNECTION_RESET", version: "0.1.6-win.1" }]) {
+      await quick(win.evaluate(`window.freehandUpdateRender(${JSON.stringify({ ...s, current: "0.1.5-win.3" })}); 1`), 3000);
+      await sleep(500);
+      const fits = await quick(win.evaluate(`document.documentElement.scrollHeight <= innerHeight + 2 && Boolean(document.getElementById("heading").textContent)`), 3000);
+      check(`the update window draws "${s.phase}" and it fits (${lang})`, fits === true);
+      await quick(shot(win, `update-${lang}-${s.phase}.png`), 8000);
+    }
+    check(`the update window closes with Escape (${lang})`, await escClose(win, /update\.html/));
+  };
+  await updatesPart("he");
+
   // About: its own window, in Hebrew, right to left, in the page's theme; Esc closes it
   const about = async (name, closeWith) => {
     check("the page can open About", await page.evaluate("typeof window.freehandDesktop.openAbout") === "function");
@@ -145,17 +242,19 @@ const HEBREW = "/[\\u0590-\\u05ff]/";
     await sleep(1200);
     const facts = await quick(win.evaluate(`({ dir: document.documentElement.dir, lang: document.documentElement.lang, query: location.search,
       text: document.body.innerText, background: getComputedStyle(document.body).backgroundColor,
-      fits: document.documentElement.scrollHeight <= innerHeight + 1 })`), 8000) || {};
+      fits: document.documentElement.scrollHeight <= innerHeight + 1, width: innerWidth,
+      closeButton: Boolean(document.querySelector("#close, [data-action=close]")),
+      lines: [...document.querySelectorAll("#built, #note .sentence, #copyright p")].map((p) => {
+        const r = document.createRange(); r.selectNodeContents(p.firstChild || p);
+        return new Set([...r.getClientRects()].filter((x) => x.width > 0).map((x) => Math.round(x.top))).size; }) })`), 8000) || {};
     console.log(`  ${name}: ${JSON.stringify(facts).slice(0, 200)}`);
     await quick(shot(win, `${name}.png`), 8000);
-    if (closeWith === "Escape") {
-      await quick(win.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 }));
-      await quick(win.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 }), 500);
-    } else await quick(win.evaluate(`document.getElementById("close").click(); 1`));
-    win.close();
-    let gone = false;
-    for (let i = 0; i < 10 && !gone; i++) { await sleep(500); gone = !(await target((t) => /about\.html/.test(t.url), 1)); }
-    check(`About closes with ${closeWith}`, gone);
+    check(`About has no Close button and is wide (${name})`, facts.closeButton === false && facts.width >= 700, `${facts.closeButton} ${facts.width}`);
+    // no paragraph wraps for a word or two: each is one line, or the disclaimer two
+    // every sentence on a line of its own: none breaks for a word or two
+    check(`About's lines do not break for a word or two (${name})`, Array.isArray(facts.lines) && facts.lines.length >= 6
+      && facts.lines.every((n) => n === 1), JSON.stringify(facts.lines));
+    check(`About closes with ${closeWith}`, await escClose(win, /about\.html/));
     return facts;
   };
   const aboutHe = await about("hebrew-about-window", "Escape");
@@ -178,7 +277,7 @@ const HEBREW = "/[\\u0590-\\u05ff]/";
     await shot(page, `theme-${name}-settings.png`);
     await page.evaluate(`document.querySelector("dialog.settings")?.close(); 1`);
   }
-  // About in English, in CAB Parchment; Close closes it
+  // About in English, in CAB Parchment; Esc closes it (there is no Close button)
   await setTheme("cab-parchment");
   await page.evaluate(`localStorage.setItem("freehand.appearance", JSON.stringify({ language: "en", font: "system", size: 14, density: "comfortable" })); void location.reload(); 1`).catch(() => {});
   page.close();
@@ -187,7 +286,9 @@ const HEBREW = "/[\\u0590-\\u05ff]/";
   for (let i = 0; i < 20 && (await page.evaluate("document.documentElement.lang")) !== "en"; i++) await sleep(500);
   await sleep(1500);
   check("back in English, the page reads left to right", await page.evaluate("document.documentElement.dir") === "ltr");
-  const aboutEn = await about("about-en", "Close");
+  const aboutEn = await about("about-en", "Escape");
+  await modelGap("model-selector-en");
+  await updatesPart("en");
   if (aboutEn) {
     check("About in English, left to right, in CAB Parchment", aboutEn.dir === "ltr" && /About Freehand|Version/.test(aboutEn.text)
       && /ADADP AI LTD/.test(aboutEn.text) && aboutEn.background === "rgb(238, 229, 213)", `${aboutEn.dir} ${aboutEn.background}`);

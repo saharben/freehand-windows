@@ -15,10 +15,10 @@ index 459835c..b898d2e 100644
 +/desktop/windows/manual/FREEHAND-MANUAL.he.md
 diff --git a/desktop/electron-builder.win.js b/desktop/electron-builder.win.js
 new file mode 100644
-index 0000000..928930e
+index 0000000..3ec9370
 --- /dev/null
 +++ b/desktop/electron-builder.win.js
-@@ -0,0 +1,56 @@
+@@ -0,0 +1,57 @@
 +// UNOFFICIAL Windows x64 build of the desktop app: `npx electron-builder --config electron-builder.win.js --win`.
 +// Not a Microsoft build. A different appId and product name keep it apart from any future official Windows build.
 +// It updates from its own GitHub releases (saharben/freehand-windows), never from Microsoft's: updates.js reads
@@ -47,7 +47,8 @@ index 0000000..928930e
 +  extraMetadata: { productName: NAME, freehandUnofficialWindows: true, freehandUpdateRepo: `${OWNER}/${REPO}`,
 +                   freehandUpstream: UPSTREAM, ...(VERSION ? { version: VERSION } : {}) },
 +  files: [...base.files.filter((name) => name !== "build/icon-mac.png"), "windows/about.js", "windows/tray.js", "windows/language.js", "windows/manual.js",
-+    "windows/manual/**/*", "windows/themes.js", "windows/about/**/*", "windows/shared/**/*"],
++    "windows/manual/**/*", "windows/themes.js", "windows/about/**/*", "windows/shared/**/*",
++    "windows/updater.js", "windows/updatewindow.js", "windows/update/**/*"],
 +  extraResources: [{ from: "runtime/freehand", to: "freehand", filter: ["**/*"] }],
 +  extraFiles: [
 +    { from: "../LICENSE", to: "LICENSE.txt" },
@@ -76,7 +77,7 @@ index 0000000..928930e
 +  },
 +};
 diff --git a/desktop/main.js b/desktop/main.js
-index 61579e0..c90f130 100644
+index 61579e0..fd92b63 100644
 --- a/desktop/main.js
 +++ b/desktop/main.js
 @@ -19,7 +19,12 @@ const SMOKE = process.env.FREEHAND_DESKTOP_SMOKE === "1";   // load the page, re
@@ -127,7 +128,7 @@ index 61579e0..c90f130 100644
      const timer = setTimeout(() => { run.kill();
        reject(new Error("Local service startup timed out (45 seconds).")); }, 45000);
      run.on("error", (error) => { clearTimeout(timer); reject(error); });
-@@ -165,44 +174,50 @@ function buildMenu() {
+@@ -165,44 +174,51 @@ function buildMenu() {
    const mac = process.platform === "darwin";
    const shortcuts = readState().shortcuts || {};
    const accelerator = (name, fallback) => (shortcuts[name] || fallback).replace("Mod", "CmdOrCtrl");
@@ -191,7 +192,8 @@ index 61579e0..c90f130 100644
 +      // the unofficial Windows build's offline manual (desktop/windows/manual.js)
 +      ...(WINDOWS ? [{ label: t("Freehand Manual"), accelerator: "F1", click: () => openManual() }, { type: "separator" }] : []),
 +      { label: t("Service Health & Recovery"), click: () => tell("workbench", "health") },
-+      { label: t("Check for Updates…"), click: async () => {
++      // the Windows build: the update window (desktop/windows/updatewindow.js) instead of message boxes
++      { label: t("Check for Updates…"), click: WINDOWS ? () => openUpdates() : async () => {
          const result = await checkUpdates();
 -        dialog.showMessageBox(win, { type: "info", message: result.message });
 +        dialog.showMessageBox(win, lang.dialogOptions({ type: "info", message: result.message }));
@@ -201,7 +203,7 @@ index 61579e0..c90f130 100644
      ] },
    ]));
  }
-@@ -215,7 +230,9 @@ function createWindow(url) {
+@@ -215,7 +231,9 @@ function createWindow(url) {
      // shown once the page has drawn its first frame, never as an empty window first; until then, and while it is
      // resized, the window is the colour of the system's appearance
      minHeight: 480, show: false, title: "Freehand", icon: ICON,
@@ -212,7 +214,7 @@ index 61579e0..c90f130 100644
      // on macOS the page draws its own top edge and the window's buttons sit in the sidebar
      ...(process.platform === "darwin" ? { titleBarStyle: "hiddenInset" } : {}),
      webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, nodeIntegration: false,
-@@ -226,6 +243,7 @@ function createWindow(url) {
+@@ -226,6 +244,7 @@ function createWindow(url) {
        path.join(__dirname, "..", "src", "freehand", "web"), () => allowedOrigin);
    }
    win.on("close", () => { if (!SMOKE && !win.isFullScreen()) remember({ bounds: win.getNormalBounds() }); });
@@ -220,7 +222,7 @@ index 61579e0..c90f130 100644
    win.on("focus", () => {
      notices.clear();
      unseenTurns = 0;
-@@ -326,12 +344,29 @@ if (SMOKE) app.setPath("userData", fs.mkdtempSync(path.join(os.tmpdir(), "freeha
+@@ -326,12 +345,27 @@ if (SMOKE) app.setPath("userData", fs.mkdtempSync(path.join(os.tmpdir(), "freeha
  if (!app.requestSingleInstanceLock()) {
    app.quit();
  } else {
@@ -230,6 +232,8 @@ index 61579e0..c90f130 100644
 +    else if (win) { if (win.isMinimized()) win.restore(); win.focus(); }
 +  });
    app.on("before-quit", () => { app.isQuitting = true; });   // the server and its running turns carry on
++  // the Windows build: a downloaded update is installed as Freehand quits (desktop/windows/updater.js)
++  app.on("before-quit", (event) => { if (WINDOWS && winUpdates) winUpdates.beforeQuit(event, () => app.quit()); });
    app.on("window-all-closed", () => app.quit());
    app.whenReady().then(async () => {
      if (app.dock && !app.isPackaged) app.dock.setIcon(DOCK_ICON);   // run from source, the Dock would show Electron's
@@ -241,17 +245,19 @@ index 61579e0..c90f130 100644
 +      tray = require("./windows/tray").createTray({ app, Tray, Menu, Notification,
 +        image: image.getSize().width > 32 ? image.resize({ width: 32, height: 32, quality: "best" }) : image,
 +        readState, remember, getWindow: () => win, t,
-+        checkUpdates: async () => {
-+          const result = await checkUpdates();
-+          dialog.showMessageBox(win && win.isVisible() ? win : undefined,
-+            lang.dialogOptions({ type: "info", message: result.message }));
-+        },
++        checkUpdates: () => openUpdates(),
 +        onUpdateQuit: (mark) => autoUpdater.on("before-quit-for-update", mark) });
 +    }
      await launchWithRecovery();
    });
  }
-@@ -403,18 +438,18 @@ async function launchWithRecovery() {
+@@ -399,22 +433,23 @@ async function launchWithRecovery() {
+         await replayRecovery();
+         createWindow(address + (readState().session || ""));
+         keepServer(serviceBin);
+-        if (!DEVELOPMENT && !SMOKE) setTimeout(() => checkUpdates(), 15000);
++        // the Windows build checks quietly at startup and every few hours, if Settings allows it
++        if (!DEVELOPMENT && !SMOKE) { if (WINDOWS) windowsUpdates().schedule(); else setTimeout(() => checkUpdates(), 15000); }
          return;
        } catch (failure) { error = failure.message; }
      } else error = "The bundled CLI is missing. Reinstall Freehand, or choose an existing CLI for development.";
@@ -276,7 +282,43 @@ index 61579e0..c90f130 100644
    }
  }
  ipcMain.handle("file-thumbnail", async (event, file) => {
-@@ -463,7 +498,7 @@ async function checkUpdates() {
+@@ -449,6 +484,35 @@ ipcMain.handle("ack-ui-state", (event, changes) => {
+   recovery.ack(recoveryPath(), changes);
+ });
+ let installedUpdates = null;
++// The Windows build's updates: found and downloaded quietly, installed on restart or quit, told in the page and in the
++// update window; the two switches in Settings -> General (desktop/windows/updater.js, windows/updatewindow.js)
++let winUpdates = null, updateWindow = null;
++function windowsUpdates() {
++  if (!winUpdates) {
++    winUpdates = require("./windows/updater").createWindowsUpdates({ currentVersion: app.getVersion(),
++      channel: require("./package.json").freehandUpdateChannel === "preview" ? "preview" : "stable",
++      getUpdater: () => require("electron-updater").autoUpdater, readState, remember, callService,
++      scheduled: !DEVELOPMENT && !SMOKE, recoverService: () => restartService(false), saveDrafts: async () => {
++        if (!win || win.isDestroyed()) throw new Error("No window to save");
++        await win.webContents.executeJavaScript("keepDraft(); saveDrafts(); window.freehandStorage?.flush()");
++      },
++      onState: (view) => {
++        if (win && !win.isDestroyed()) win.webContents.send("update-state", view);
++        if (updateWindow) updateWindow.state(view);
++      } });
++  }
++  return winUpdates;
++}
++function iconDataUrl() {
++  try { return nativeImage.createFromPath(ICON).resize({ width: 128 }).toDataURL(); } catch { return ""; }
++}
++function openUpdates(options) {
++  if (!updateWindow) {
++    updateWindow = require("./windows/updatewindow").createUpdateWindow({ BrowserWindow, ipcMain, shell, nativeTheme,
++      icon: ICON, getParent: () => win, pageTheme, language: () => lang.get(), updates: windowsUpdates(), iconDataUrl });
++  }
++  return updateWindow.open(options).then(() => true);
++}
+ async function checkUpdates() {
+   if (DEVELOPMENT) return { message: "Updates are available in installed releases, not development builds." };
+   if (!installedUpdates) {
+@@ -463,7 +527,7 @@ async function checkUpdates() {
        channel: metadata.freehandUpdateChannel, macSigned: metadata.freehandMacSigned === true,
        platform: process.platform, arch: app.runningUnderARM64Translation ? "arm64" : process.arch, packageType,
        getUpdater: () => require("electron-updater").autoUpdater,
@@ -285,7 +327,7 @@ index 61579e0..c90f130 100644
        callService, prepareInstall: () => prepareMacInstall(require("electron").autoUpdater),
        recoverService: () => restartService(false), saveDrafts: async () => {
          if (!win || win.isDestroyed()) throw new Error("No window to save");
-@@ -473,6 +508,59 @@ async function checkUpdates() {
+@@ -473,10 +537,76 @@ async function checkUpdates() {
    }
    return installedUpdates();
  }
@@ -312,7 +354,7 @@ index 61579e0..c90f130 100644
 +    about = require("./windows/about").createAbout({ BrowserWindow, ipcMain, shell, nativeTheme, icon: ICON,
 +      getParent: () => win, pageTheme, language: () => lang.get(), pkg: require("./package.json"),
 +      version: app.getVersion(), installDir: path.dirname(app.getPath("exe")), fileExists: fs.existsSync,
-+      iconDataUrl: () => { try { return nativeImage.createFromPath(ICON).resize({ width: 128 }).toDataURL(); } catch { return ""; } } });
++      iconDataUrl });
 +  }
 +  return about.open().then(() => true);
 +}
@@ -344,12 +386,29 @@ index 61579e0..c90f130 100644
 +});
  ipcMain.handle("check-updates", (event) => {
    if (!trusted(event)) throw new Error("Untrusted window");
++  if (WINDOWS) return openUpdates().then(() => ({ message: "" }));
    return checkUpdates();
+ });
++// the Windows build: the update window, the page's notice and Settings -> General's two switches
++const windowsOnly = (event) => { assertTrusted(event); if (!WINDOWS) throw new Error("Not available"); };
++ipcMain.handle("open-updates", (event) => { windowsOnly(event); return openUpdates(); });
++ipcMain.handle("update-state-now", (event) => { windowsOnly(event); return windowsUpdates().state(); });
++ipcMain.handle("download-update", (event) => { windowsOnly(event); return windowsUpdates().download(); });
++ipcMain.handle("restart-to-update", (event) => { windowsOnly(event); return windowsUpdates().restart(); });
++ipcMain.handle("update-settings", (event) => { windowsOnly(event); return windowsUpdates().settings(); });
++ipcMain.handle("set-update-settings", (event, changes) => {
++  windowsOnly(event);
++  if (!changes || typeof changes !== "object") throw new Error("Invalid update settings");
++  return windowsUpdates().configure({ autoCheck: changes.autoCheck, autoDownload: changes.autoDownload });
++});
+ 
+ ipcMain.handle("set-shortcuts", (event, keys) => {
+   if (!trusted(event) || !keys || typeof keys !== "object") throw new Error("Untrusted shortcut request");
 diff --git a/desktop/preload.js b/desktop/preload.js
-index 3da6e55..e5f284e 100644
+index 3da6e55..94ff45c 100644
 --- a/desktop/preload.js
 +++ b/desktop/preload.js
-@@ -10,6 +10,17 @@ contextBridge.exposeInMainWorld("freehandDesktop", {
+@@ -10,6 +10,26 @@ contextBridge.exposeInMainWorld("freehandDesktop", {
    saveAs: (name) => ipcRenderer.invoke("save-as", String(name)),
    restartService: () => ipcRenderer.invoke("restart-service"),
    checkUpdates: () => ipcRenderer.invoke("check-updates"),
@@ -364,6 +423,15 @@ index 3da6e55..e5f284e 100644
 +  setLanguage: process.platform === "win32" ? (value) => ipcRenderer.invoke("set-language", String(value)) : undefined,
 +  // the Windows build: the page's theme, so the manual, About and the next start open in it with no flash
 +  setTheme: process.platform === "win32" ? (value) => ipcRenderer.invoke("set-theme", String(value)) : undefined,
++  // the Windows build: updates (desktop/windows/updater.js): the update window, the page's notice, Settings' switches
++  openUpdates: process.platform === "win32" ? () => ipcRenderer.invoke("open-updates") : undefined,
++  updateState: process.platform === "win32" ? () => ipcRenderer.invoke("update-state-now") : undefined,
++  onUpdateState: process.platform === "win32" ? (listener) => ipcRenderer.on("update-state", (event, state) => listener(state)) : undefined,
++  downloadUpdate: process.platform === "win32" ? () => ipcRenderer.invoke("download-update") : undefined,
++  restartToUpdate: process.platform === "win32" ? () => ipcRenderer.invoke("restart-to-update") : undefined,
++  updateSettings: process.platform === "win32" ? () => ipcRenderer.invoke("update-settings") : undefined,
++  setUpdateSettings: process.platform === "win32" ? (changes) => ipcRenderer.invoke("set-update-settings",
++    { autoCheck: changes?.autoCheck, autoDownload: changes?.autoDownload }) : undefined,
    saveUIState: (changes) => ipcRenderer.invoke("save-ui-state", changes),
    ackUIState: (changes) => ipcRenderer.invoke("ack-ui-state", changes),
    lastFolder: () => ipcRenderer.invoke("last-folder"),
@@ -501,10 +569,10 @@ index 0000000..e79e0f0
 +ADADP AI LTD.
 diff --git a/desktop/windows/about.js b/desktop/windows/about.js
 new file mode 100644
-index 0000000..6f82515
+index 0000000..4fd8fe7
 --- /dev/null
 +++ b/desktop/windows/about.js
-@@ -0,0 +1,155 @@
+@@ -0,0 +1,163 @@
 +// Help -> About Freehand, in the unofficial Windows build only (desktop/electron-builder.win.js ships this file and
 +// windows/about/). What it shows comes from package.json as electron-builder.win.js wrote it: the version
 +// (<upstream>-win.<n>), the upstream tag and commit it was built from, and the repository its updates come from.
@@ -602,12 +670,13 @@ index 0000000..6f82515
 +      say("Bundled components (Electron, Chromium, Python and its packages) keep their own licenses.")],
 +    repoUrl: info.repoUrl,
 +    links: { repo: say("Open repository"), license: say("License and notices"), thirdParty: say("Third-party notices") },
-+    close: say("Close"),
 +  };
 +}
 +
 +// The About window: made once, brought to the front when it is open. Its theme is known before it is made, so it
-+// opens in its colours (themes.js), shown once its first frame is drawn; Esc or Close closes it.
++// opens in its colours (themes.js). It is wide enough that no line breaks for a word or two, takes the height of what it
++// shows (about-fit), and is shown once it has it; Esc or the title bar's close button closes it.
++const ABOUT_WIDTH = 740, ABOUT_HEIGHT = 520, ABOUT_MIN = 360, ABOUT_MAX = 760;
 +function createAbout({ BrowserWindow, ipcMain, shell, nativeTheme, getParent, pageTheme, icon, iconDataUrl,
 +  language = () => "en", pkg, version, installDir, fileExists = fs.existsSync, versions = process.versions }) {
 +  let window = null;
@@ -629,13 +698,20 @@ index 0000000..6f82515
 +    if (action === "close") { if (window && !window.isDestroyed()) window.close(); return true; }
 +    return false;
 +  });
++  ipcMain.handle("about-fit", (event, height) => {
++    trusted(event);
++    const h = Math.round(Number(height));
++    if (Number.isFinite(h) && h > 0) window.setContentSize(ABOUT_WIDTH, Math.min(ABOUT_MAX, Math.max(ABOUT_MIN, h)));
++    if (!window.isVisible()) window.show();
++    return true;
++  });
 +  return {
 +    async open() {
 +      if (window && !window.isDestroyed()) { window.show(); window.focus(); return window; }
 +      const look = resolveTheme(await pageTheme(), Boolean(nativeTheme?.shouldUseDarkColors));
 +      const parent = getParent ? getParent() : null;
 +      window = new BrowserWindow({
-+        width: 560, height: 640, useContentSize: true, resizable: false, minimizable: false, maximizable: false,
++        width: ABOUT_WIDTH, height: ABOUT_HEIGHT, useContentSize: true, resizable: false, minimizable: false, maximizable: false,
 +        fullscreenable: false, title: t("About Freehand", language()), icon, show: false, autoHideMenuBar: true,
 +        backgroundColor: look.background, ...(parent && !parent.isDestroyed() ? { parent } : {}),
 +        webPreferences: { preload: path.join(ABOUT_DIR, "preload.js"), contextIsolation: true, sandbox: true,
@@ -650,28 +726,28 @@ index 0000000..6f82515
 +        if (input.type === "keyDown" && input.key === "Escape") { event.preventDefault(); shown.close(); }
 +      });
 +      shown.on("closed", () => { if (window === shown) window = null; });
-+      shown.once("ready-to-show", () => { if (!shown.isDestroyed()) shown.show(); });
++      // shown when the page has its height (about-fit); if it never says, once it is drawn and a moment later
++      shown.once("ready-to-show", () => setTimeout(() => { if (!shown.isDestroyed() && !shown.isVisible()) shown.show(); }, 700));
 +      await shown.loadFile(path.join(ABOUT_DIR, "about.html"), { query: themeQuery(look, language()) });
-+      if (!shown.isDestroyed() && !shown.isVisible()) shown.show();
 +      return shown;
 +    },
 +    window: () => window,
 +  };
 +}
 +
-+module.exports = { aboutInfo, aboutContent, createAbout, noticeFiles, showAbout, upstreamOf, DISCLAIMER, ABOUT_DIR };
++module.exports = { ABOUT_WIDTH, aboutInfo, aboutContent, createAbout, noticeFiles, showAbout, upstreamOf, DISCLAIMER, ABOUT_DIR };
 diff --git a/desktop/windows/about/about.css b/desktop/windows/about/about.css
 new file mode 100644
-index 0000000..e7cfce2
+index 0000000..5d0e3a0
 --- /dev/null
 +++ b/desktop/windows/about/about.css
-@@ -0,0 +1,33 @@
+@@ -0,0 +1,30 @@
 +/* The About window (the unofficial Windows build). Colours: ../shared/palette.css, one set per theme. Logical
 +   properties, so the Hebrew window (dir="rtl") mirrors by itself; versions, commands and addresses stay left to right. */
 +* { box-sizing: border-box; }
 +html, body { margin: 0; height: 100%; }
 +body { background: var(--bg); color: var(--fg); font: 14px/1.55 "Segoe UI", system-ui, sans-serif; overflow: hidden; }
-+main { display: flex; flex-direction: column; gap: 14px; height: 100%; padding: 26px 30px 20px; }
++main { display: flex; flex-direction: column; gap: 14px; padding: 26px 32px 24px; }
 +.identity { display: flex; align-items: center; gap: 16px; }
 +#icon { width: 64px; height: 64px; flex: none; border-radius: 14px; }
 +.names { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; }
@@ -686,6 +762,7 @@ index 0000000..e7cfce2
 +.built { margin: 0; color: var(--muted); }
 +.note { margin: 0; padding: 10px 12px; border-inline-start: 3px solid var(--accent-2); background: var(--soft);
 +  border-radius: 6px; color: var(--fg); }
++.note .sentence { display: block; }
 +.copyright { color: var(--muted); font-size: 12.5px; }
 +.copyright p { margin: 0 0 2px; }
 +.links { display: flex; flex-wrap: wrap; gap: 4px 18px; }
@@ -693,18 +770,14 @@ index 0000000..e7cfce2
 +.link { padding: 2px 0; border: 0; background: none; color: var(--link); text-decoration: underline;
 +  text-underline-offset: 2px; }
 +.link:hover { text-decoration-thickness: 2px; }
-+footer { margin-top: auto; display: flex; justify-content: flex-end; }
-+.primary { min-width: 96px; padding: 7px 18px; border-radius: 8px; border: 1px solid var(--accent);
-+  background: var(--accent); color: var(--on-accent); font-weight: 600; }
-+.primary:hover { filter: brightness(1.08); }
 +:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 +::selection { background: color-mix(in srgb, var(--accent) 30%, transparent); }
 diff --git a/desktop/windows/about/about.html b/desktop/windows/about/about.html
 new file mode 100644
-index 0000000..bd3361a
+index 0000000..e76d1c3
 --- /dev/null
 +++ b/desktop/windows/about/about.html
-@@ -0,0 +1,34 @@
+@@ -0,0 +1,33 @@
 +<!doctype html>
 +<html lang="en">
 +<head>
@@ -734,19 +807,18 @@ index 0000000..bd3361a
 +    <button type="button" class="link" data-action="license" id="license"></button>
 +    <button type="button" class="link" data-action="third-party" id="third-party"></button>
 +  </nav>
-+  <footer><button type="button" class="primary" data-action="close" id="close">Close</button></footer>
 +</main>
 +<script src="about.js"></script>
 +</body>
 +</html>
 diff --git a/desktop/windows/about/about.js b/desktop/windows/about/about.js
 new file mode 100644
-index 0000000..b60cb1e
+index 0000000..78ce79f
 --- /dev/null
 +++ b/desktop/windows/about/about.js
-@@ -0,0 +1,39 @@
+@@ -0,0 +1,43 @@
 +// The About window's page: fills in what the main process says (desktop/windows/about.js aboutContent), in the page's
-+// language, and sends the links and Close back to it. Esc closes the window.
++// language, and sends the links back to it. Esc (or the title bar's close button) closes the window.
 +// Copyright (c) 2026 ADADP AI LTD, MIT License.
 +"use strict";
 +(() => {
@@ -772,7 +844,10 @@ index 0000000..b60cb1e
 +      rows.append(dt, dd);
 +    }
 +    $("built").textContent = info.built;
-+    $("note").textContent = info.note;
++    // a sentence per line, so the notice never ends on a line of its own for a word or two
++    $("note").replaceChildren(...info.note.split(/(?<=\.)\s+/).map((sentence) => {
++      const line = document.createElement("span"); line.className = "sentence"; line.textContent = sentence; return line;
++    }));
 +    $("copyright").replaceChildren(...info.copyright.map((line) => {
 +      const p = document.createElement("p"); p.textContent = line; return p;
 +    }));
@@ -780,29 +855,32 @@ index 0000000..b60cb1e
 +    $("repo").title = info.repoUrl;
 +    $("license").textContent = info.links.license;
 +    $("third-party").textContent = info.links.thirdParty;
-+    $("close").textContent = info.close;
-+    $("close").focus();
++    $("repo").focus({ focusVisible: false });
++    // the window takes the height of what it shows (its width is set so that no line breaks for a word or two)
++    window.freehandAbout.fit(Math.ceil(document.getElementById("about").getBoundingClientRect().height)).catch(() => {});
 +  });
 +})();
 diff --git a/desktop/windows/about/preload.js b/desktop/windows/about/preload.js
 new file mode 100644
-index 0000000..46f1e1a
+index 0000000..ac674be
 --- /dev/null
 +++ b/desktop/windows/about/preload.js
-@@ -0,0 +1,7 @@
-+// The About window's only way out: ask what to show, open the repository or a notice file, and close.
+@@ -0,0 +1,9 @@
++// The About window's only way out: ask what to show, open the repository or a notice file, close, and take the height
++// of what it shows.
 +"use strict";
 +const { contextBridge, ipcRenderer } = require("electron");
 +contextBridge.exposeInMainWorld("freehandAbout", {
 +  load: () => ipcRenderer.invoke("about-load"),
 +  action: (name) => ipcRenderer.invoke("about-action", String(name)),
++  fit: (height) => ipcRenderer.invoke("about-fit", Number(height) || 0),
 +});
 diff --git a/desktop/windows/language.js b/desktop/windows/language.js
 new file mode 100644
-index 0000000..2bdb341
+index 0000000..6bdcead
 --- /dev/null
 +++ b/desktop/windows/language.js
-@@ -0,0 +1,136 @@
+@@ -0,0 +1,158 @@
 +// The desktop shell's words (application menu, tray menu, update and About dialogs) in the page's language, for the
 +// unofficial Windows build. The page reports its language (Settings -> Appearance -> Language) through
 +// freehandDesktop.setLanguage; "he" is translated here, every other language stays English like the rest of the shell.
@@ -887,7 +965,7 @@ index 0000000..2bdb341
 +  "Version": "גרסה", "Upstream version": "גרסת המקור", "Runtime": "סביבת ריצה", "commit": "קומיט",
 +  "Repository and updates": "המאגר והעדכונים", "Links": "קישורים",
 +  "Unofficial Windows build, not affiliated with Microsoft. It is not sponsored or endorsed by Microsoft; FreeHand is Microsoft's project.":
-+    "גרסת Windows לא רשמית, שאינה קשורה ל-Microsoft. היא אינה ממומנת או מאושרת על ידי Microsoft; FreeHand הוא הפרויקט של Microsoft.",
++    "גרסת Windows לא רשמית, שאינה קשורה ל-Microsoft. היא אינה ממומנת או מאושרת על ידי Microsoft, והפרויקט FreeHand שייך ל-Microsoft.",
 +  "Bundled components (Electron, Chromium, Python and its packages) keep their own licenses.":
 +    "הרכיבים המצורפים (Electron, Chromium, Python והחבילות שלו) נשארים תחת הרישיונות שלהם.",
 +  "FreeHand: Copyright (c) Microsoft Corporation, MIT License.": "FreeHand: זכויות יוצרים © Microsoft Corporation, רישיון MIT.",
@@ -895,6 +973,28 @@ index 0000000..2bdb341
 +  // manual window
 +  "Contents": "תוכן העניינים", "Loading the manual…": "טוען את המדריך…",
 +  "This diagram could not be drawn.": "לא ניתן היה לצייר את התרשים הזה.",
++  // the update window (windows/updatewindow.js, 0.1.5-win.3)
++  "Software update": "עדכון תוכנה", "Checking for updates…": "מחפש עדכונים…",
++  "Looking for a newer Freehand on GitHub.": "מחפש גרסה חדשה יותר של Freehand ב-GitHub.",
++  "Freehand is up to date": "Freehand מעודכן", "You have version {v}, the newest available.": "מותקנת אצלכם הגרסה {v}, החדשה ביותר.",
++  "Freehand {v} is available": "גרסה {v} של Freehand זמינה", "You have version {v}.": "הגרסה שלכם: {v}.",
++  "What's new": "מה חדש", "Release notes": "הערות גרסה",
++  "Downloading Freehand {v}…": "מוריד את Freehand {v}…", "{a} of {b}": "{a} מתוך {b}",
++  "Ready to install": "מוכן להתקנה",
++  "Freehand {v} has been downloaded. Restart Freehand to finish updating; it is also installed when you quit.":
++    "גרסה {v} של Freehand הורדה. הפעילו את Freehand מחדש כדי לסיים את העדכון; היא תותקן גם כשתצאו מהאפליקציה.",
++  "Restart to update": "הפעלה מחדש לעדכון",
++  "Finish running tasks and close terminals first; the update is kept.": "סיימו קודם משימות פעילות וסגרו מסופים; העדכון נשמר.",
++  "The installer could not start. Your update is kept; try again.": "לא ניתן היה להפעיל את ההתקנה. העדכון נשמר; נסו שוב.",
++  "Installing…": "מתקין…", "Freehand will open again in a moment.": "Freehand ייפתח שוב בעוד רגע.",
++  "Couldn't update": "העדכון נכשל",
++  "Check your connection and try again, or download the installer yourself.": "בדקו את החיבור ונסו שוב, או הורידו את קובץ ההתקנה בעצמכם.",
++  "The download did not finish. Try again, or download the installer yourself.": "ההורדה לא הסתיימה. נסו שוב, או הורידו את קובץ ההתקנה בעצמכם.",
++  "Try again": "ניסיון חוזר", "Open download page": "פתיחת דף ההורדה",
++  "Update failed": "העדכון נכשל", "Missing update for this computer": "חסר עדכון למחשב הזה",
++  "This update cannot be installed automatically": "לא ניתן להתקין את העדכון הזה אוטומטית",
++  "The service check timed out": "בדיקת השירות לא הגיבה בזמן", "Saving drafts timed out": "שמירת הטיוטות לא הסתיימה בזמן",
++  "Stopping the service timed out": "עצירת השירות לא הסתיימה בזמן",
 +};
 +
 +// messages that carry a version or a name: [pattern, Hebrew with $1, $2]
@@ -1475,6 +1575,510 @@ index 0000000..ef72dc1
 +}
 +
 +module.exports = { createTray, trayOnClose, TOOLTIP, NOTICE };
+diff --git a/desktop/windows/update/preload.js b/desktop/windows/update/preload.js
+new file mode 100644
+index 0000000..e294c20
+--- /dev/null
++++ b/desktop/windows/update/preload.js
+@@ -0,0 +1,9 @@
++// The update window's only way out: what to show, the updater's news, and its buttons (desktop/windows/updatewindow.js).
++"use strict";
++const { contextBridge, ipcRenderer } = require("electron");
++contextBridge.exposeInMainWorld("freehandUpdate", {
++  load: () => ipcRenderer.invoke("update-load"),
++  action: (name) => ipcRenderer.invoke("update-action", String(name)),
++  fit: (height) => ipcRenderer.invoke("update-fit", Number(height) || 0),
++  onState: (listener) => ipcRenderer.on("update-state", (event, state) => listener(state)),
++});
+diff --git a/desktop/windows/update/update.css b/desktop/windows/update/update.css
+new file mode 100644
+index 0000000..d6b3623
+--- /dev/null
++++ b/desktop/windows/update/update.css
+@@ -0,0 +1,40 @@
++/* The update window (the unofficial Windows build). Colours: ../shared/palette.css, one set per theme; logical
++   properties, so the Hebrew window (dir="rtl") mirrors by itself. Styled like About. */
++* { box-sizing: border-box; }
++[hidden] { display: none !important; }
++html, body { margin: 0; height: 100%; }
++body { background: var(--bg); color: var(--fg); font: 14px/1.55 "Segoe UI", system-ui, sans-serif; overflow: hidden; }
++main { display: flex; flex-direction: column; gap: 14px; padding: 26px 30px 22px; }
++.identity { display: flex; align-items: center; gap: 16px; }
++#icon { width: 56px; height: 56px; flex: none; border-radius: 12px; }
++.names { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
++h1 { margin: 0; font-size: 19px; font-weight: 650; line-height: 1.3; }
++.detail { margin: 0; color: var(--muted); }
++.progress { display: flex; align-items: center; gap: 12px; }
++.bar { flex: 1; height: 8px; border-radius: 999px; background: var(--soft); border: 1px solid var(--line); overflow: hidden; }
++.bar span { display: block; height: 100%; width: 0; background: var(--accent); border-radius: inherit; transition: width .3s ease; }
++.amount { color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
++.spinner { display: flex; gap: 6px; margin: 4px 0 0; }
++.spinner span { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); animation: pulse 1.2s infinite ease-in-out; }
++.spinner span:nth-child(2) { animation-delay: .2s; } .spinner span:nth-child(3) { animation-delay: .4s; }
++@keyframes pulse { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
++@media (prefers-reduced-motion: reduce) { .spinner span { animation: none; opacity: .7; } .bar span { transition: none; } }
++.notes-box { display: flex; flex-direction: column; gap: 6px; }
++h2 { margin: 0; font-size: 13px; font-weight: 600; color: var(--muted); }
++.notes { max-height: 200px; overflow-y: auto; padding: 8px 12px; overflow-wrap: anywhere;
++  background: var(--soft); border: 1px solid var(--line); border-radius: 10px; font-size: 13px; unicode-bidi: plaintext; text-align: start; }
++.note { margin: 0; padding: 10px 12px; border-inline-start: 3px solid var(--accent-2); background: var(--soft); border-radius: 6px; }
++.error-detail { margin: 0; color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; unicode-bidi: plaintext; text-align: start; }
++footer { margin-top: 4px; display: flex; justify-content: flex-end; align-items: center; gap: 10px; }
++footer:empty { display: none; }
++button { font: inherit; cursor: pointer; min-width: 96px; padding: 7px 16px; border-radius: 8px;
++  border: 1px solid var(--line); background: var(--soft); color: var(--fg); }
++button:hover { filter: brightness(1.06); }
++button.primary { border-color: var(--accent); background: var(--accent); color: var(--on-accent); font-weight: 600; }
++button.link { min-width: 0; margin-inline-end: auto; padding: 2px 0; border: 0; background: none; color: var(--link);
++  text-decoration: underline; text-underline-offset: 2px; }
++:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
++::selection { background: color-mix(in srgb, var(--accent) 30%, transparent); }
++.notes p { margin: 0 0 3px; unicode-bidi: plaintext; text-align: start; }
++.notes p.head { margin-top: 6px; font-weight: 600; } .notes p.head:first-child { margin-top: 0; }
++.notes p.item { padding-inline-start: 14px; text-indent: -10px; }
+diff --git a/desktop/windows/update/update.html b/desktop/windows/update/update.html
+new file mode 100644
+index 0000000..db3527d
+--- /dev/null
++++ b/desktop/windows/update/update.html
+@@ -0,0 +1,33 @@
++<!doctype html>
++<html lang="en">
++<head>
++<meta charset="utf-8">
++<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:">
++<meta name="viewport" content="width=device-width, initial-scale=1">
++<title>Software update</title>
++<script src="../shared/boot.js"></script>
++<link rel="stylesheet" href="../shared/palette.css">
++<link rel="stylesheet" href="update.css">
++</head>
++<body>
++<main id="update" aria-live="polite" data-phase="checking">
++  <header class="identity">
++    <img id="icon" alt="" hidden>
++    <div class="names">
++      <h1 id="heading"></h1>
++      <p id="detail" class="detail"></p>
++    </div>
++  </header>
++  <div id="progress" class="progress" hidden><div class="bar"><span id="bar"></span></div><span id="amount" class="amount" dir="ltr"></span></div>
++  <p id="spinner" class="spinner" hidden><span></span><span></span><span></span></p>
++  <section id="notes-box" class="notes-box" hidden>
++    <h2 id="notes-title"></h2>
++    <div id="notes" class="notes" dir="auto"></div>
++  </section>
++  <p id="note" class="note" role="note" hidden></p>
++  <p id="error-detail" class="error-detail" dir="auto" hidden></p>
++  <footer id="buttons"></footer>
++</main>
++<script src="update.js"></script>
++</body>
++</html>
+diff --git a/desktop/windows/update/update.js b/desktop/windows/update/update.js
+new file mode 100644
+index 0000000..f790b72
+--- /dev/null
++++ b/desktop/windows/update/update.js
+@@ -0,0 +1,91 @@
++// The update window's page: shows what the updater says (desktop/windows/updater.js) in the page's language and sends
++// its buttons back. Esc (or the title bar's close button) closes the window; closing it never stops a download.
++// Copyright (c) 2026 ADADP AI LTD, MIT License.
++"use strict";
++(() => {
++  const $ = (id) => document.getElementById(id);
++  let words = null;
++  const act = (name) => window.freehandUpdate.action(name).catch(() => {});
++  document.addEventListener("keydown", (event) => { if (event.key === "Escape") act("close"); });
++  // a version or an amount inside a right-to-left sentence keeps its own order
++  const fill = (text, values) => text.replace(/\{(\w)\}/g, (_, k) => {
++    const v = values[k] == null ? "" : String(values[k]);
++    return words.dir === "rtl" ? `\u2066${v}\u2069` : v;
++  });
++  const size = (n) => n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(0, Math.round(n / 1024))} KB`;
++  const button = (key, action, kind = "") => {
++    const b = document.createElement("button");
++    b.type = "button"; b.textContent = words[key]; b.dataset.action = action; if (kind) b.className = kind;
++    b.addEventListener("click", () => act(action));
++    return b;
++  };
++
++  // a release's Markdown notes as plain lines: headings in bold, list items with a bullet, links as their text
++  function notesLines(text) {
++    return String(text).split("\n").map((line) => line.trim()).filter(Boolean).slice(0, 80).map((line) => {
++      const p = document.createElement("p");
++      const plain = (t) => t.replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/\*\*|__|`/g, "");
++      let m;
++      if ((m = line.match(/^#{1,6}\s+(.*)$/))) { p.className = "head"; p.textContent = plain(m[1]); }
++      else if ((m = line.match(/^[-*+]\s+(.*)$/))) { p.className = "item"; p.textContent = `• ${plain(m[1])}`; }
++      else p.textContent = plain(line);
++      return p;
++    });
++  }
++
++  function render(s) {
++    if (!words || !s) return;
++    const phase = s.phase === "idle" ? "checking" : s.phase;
++    $("update").dataset.phase = phase;
++    const show = (id, on) => { $(id).hidden = !on; };
++    let heading = "", detail = "", note = "", buttons = [];
++    show("progress", false); show("spinner", false); show("notes-box", false); show("error-detail", false);
++    if (phase === "checking") {
++      heading = words.checking; detail = words.checkingDetail; show("spinner", true);
++    } else if (phase === "none") {
++      heading = words.none; detail = fill(words.noneDetail, { v: s.current });
++    } else if (phase === "available") {
++      heading = fill(words.available, { v: s.version }); detail = fill(words.availableDetail, { v: s.current });
++      buttons = [button("releaseNotes", "notes", "link"), button("later", "later"), button("download", "download", "primary")];
++    } else if (phase === "downloading") {
++      heading = fill(words.downloading, { v: s.version });
++      show("progress", true);
++      $("bar").style.width = `${Math.max(2, s.percent || 0)}%`;
++      $("amount").textContent = s.total ? `${s.percent || 0}% · ${fill(words.progress, { a: size(s.transferred || 0), b: size(s.total) })}` : `${s.percent || 0}%`;
++      buttons = [button("releaseNotes", "notes", "link")];
++    } else if (phase === "ready") {
++      heading = words.ready; detail = fill(words.readyDetail, { v: s.version });
++      if (s.busy) note = words.busy; else if (s.failedToStart) note = words.failedToStart;
++      buttons = [button("releaseNotes", "notes", "link"), button("later", "later"), button("restart", "restart", "primary")];
++    } else if (phase === "installing") {
++      heading = words.installing; detail = words.installingDetail; show("spinner", true);
++    } else {
++      heading = words.error; detail = s.reason === "download" ? words.errorDownload : words.errorCheck;
++      if (s.detail) { $("error-detail").textContent = s.detail; show("error-detail", true); }
++      buttons = [button("openDownload", "open-download", "link"), button("retry", s.reason === "download" ? "download" : "check", "primary")];
++    }
++    if (s.notes && ["available", "downloading", "ready"].includes(phase)) {
++      $("notes").replaceChildren(...notesLines(s.notes)); show("notes-box", true);
++    }
++    $("heading").textContent = heading;
++    $("detail").textContent = detail; show("detail", Boolean(detail));
++    $("note").textContent = note; show("note", Boolean(note));
++    $("buttons").replaceChildren(...buttons);
++    // the window takes the height of what this state shows
++    window.freehandUpdate.fit(Math.ceil($("update").getBoundingClientRect().height)).catch(() => {});
++    const primary = $("buttons").querySelector(".primary");
++    if (primary && document.activeElement?.tagName !== "BUTTON") primary.focus({ focusVisible: false });
++  }
++  window.freehandUpdateRender = render;                   // the smoke test draws each state with it
++
++  window.freehandUpdate.onState(render);
++  window.freehandUpdate.load().then((info) => {
++    words = info.words;
++    const root = document.documentElement;
++    root.lang = words.lang; root.dir = words.dir; root.dataset.dir = words.dir;
++    document.title = words.title;
++    $("notes-title").textContent = words.notes;
++    if (info.icon) { $("icon").src = info.icon; $("icon").hidden = false; }
++    render(info.state);
++  });
++})();
+diff --git a/desktop/windows/updater.js b/desktop/windows/updater.js
+new file mode 100644
+index 0000000..6ec1bec
+--- /dev/null
++++ b/desktop/windows/updater.js
+@@ -0,0 +1,195 @@
++// Updates for the unofficial Windows build, the way desktop apps do it: a quiet check at startup and every few hours, a
++// silent download, then a small notice in the page ("Restart to update"); the update is installed when Freehand is
++// restarted from that notice or quit. Help -> Check for Updates… opens the update window (windows/update/) instead.
++// Settings -> General has the two switches (on by default); they are kept in the app's state.json as `updates`.
++//
++// Releases are found the same way as before (the GitHub API's latest release of this repository, desktop/updates.js),
++// and electron-updater reads latest.yml from that release's downloads and checks the installer's SHA-512, so an older
++// build that still has the old flow (0.1.5-win.2) gets this one the way it always did. The local service outlives the
++// app (main.js); it is stopped, once it is idle, before the installer runs, or the installer could not replace it.
++// Copyright (c) 2026 ADADP AI LTD, MIT License.
++"use strict";
++const { publishedReleases, latestRelease, installerNames, installerURL, RELEASES } = require("../updates");
++
++const EVERY_MS = 4 * 60 * 60 * 1000;                     // every four hours while the app is open
++const FIRST_MS = 15 * 1000;                              // and 15 seconds after it starts
++const PHASES = ["idle", "checking", "none", "available", "downloading", "ready", "installing", "error"];
++
++// the two switches, on unless turned off
++function updateSettings(state) {
++  const saved = state && state.updates && typeof state.updates === "object" ? state.updates : {};
++  return { autoCheck: saved.autoCheck !== false, autoDownload: saved.autoDownload !== false };
++}
++
++// a release's notes as plain text, short enough for the window
++function releaseNotes(body) {
++  const text = String(body || "").replace(/\r\n/g, "\n").replace(/<!--[\s\S]*?-->/g, "").replace(/\n{3,}/g, "\n\n").trim();
++  return text.length > 4000 ? `${text.slice(0, 4000).trimEnd()}…` : text;
++}
++
++const within = (promise, ms, what) => Promise.race([promise,
++  new Promise((_, reject) => setTimeout(() => reject(new Error(`${what} timed out`)), ms))]);
++
++function createWindowsUpdates({ currentVersion, channel = "stable", getUpdater, releases = publishedReleases,
++  readState, remember, callService, saveDrafts, recoverService = async () => {}, onState = () => {},
++  timers = { setTimeout, clearTimeout, setInterval, clearInterval }, everyMs = EVERY_MS, firstMs = FIRST_MS,
++  scheduled = true }) {
++  let state = { phase: "idle" }, engine = null, failed = null, checking = null, downloading = null;
++  let first = null, every = null, quitHandled = false;
++
++  const settings = () => updateSettings(readState());
++  const view = () => ({ ...state, current: currentVersion, settings: settings() });
++  const about = (s = state) => s.version ? { version: s.version, notes: s.notes || "", url: s.url, download: s.download } : {};
++  function set(next) { state = next; onState(view()); return view(); }
++
++  function updater() {
++    if (!engine) {
++      engine = getUpdater();
++      engine.logger = null;
++      engine.autoDownload = false;
++      // on while it downloads, so electron-updater adds its quit handler when the download is done; off once it is,
++      // and on again only when the service has been stopped for the installer (beforeQuit)
++      engine.autoInstallOnAppQuit = true;
++      engine.allowPrerelease = channel === "preview";
++      engine.channel = "latest";
++      engine.allowDowngrade = false;                      // setting channel allows downgrades in electron-updater
++      engine.on("error", (error) => { failed = error || new Error("Update failed"); });
++      engine.on("download-progress", (p) => {
++        if (state.phase !== "downloading") return;
++        set({ ...state, percent: Math.max(0, Math.min(100, Math.round(Number(p.percent) || 0))),
++          transferred: Number(p.transferred) || 0, total: Number(p.total) || 0 });
++      });
++    }
++    return engine;
++  }
++
++  // interactive: asked for (the window, Help, the tray); otherwise the quiet check, which never interrupts
++  function check({ interactive = false } = {}) {
++    if (["downloading", "ready", "installing"].includes(state.phase)) return Promise.resolve(view());
++    if (checking) return checking;
++    checking = (async () => {
++      const kept = state.phase === "available" ? state : null;
++      set({ phase: "checking", interactive, ...about(kept || {}) });
++      try {
++        const release = latestRelease(await releases(channel), currentVersion, channel);
++        if (!release) return set({ phase: "none", interactive });
++        const version = release.tag_name.slice(1);
++        const info = { version, notes: releaseNotes(release.body), url: `${RELEASES}/tag/${release.tag_name}`,
++          download: installerURL(release, "win32", "x64", "") || `${RELEASES}/tag/${release.tag_name}` };
++        try {
++          failed = null;
++          const eng = updater();
++          // the metadata and the download come from this release, not GitHub's stable-only /latest redirect
++          eng.setFeedURL({ provider: "generic", url: `${RELEASES}/download/${release.tag_name}/`, channel: "latest",
++            useMultipleRangeRequest: false });
++          const found = await eng.checkForUpdates();
++          if (!found || found.updateInfo.version !== version) throw new Error("Missing update metadata");
++          const expected = installerNames(version, "win32", "x64", "")[0];
++          if (!found.updateInfo.files?.some((file) => file.url === expected && typeof file.sha512 === "string")) {
++            throw new Error("Missing update for this computer");
++          }
++          if (found.isUpdateAvailable === false) throw new Error("This update cannot be installed automatically");
++        } catch (error) {
++          return set({ phase: "error", interactive, reason: "check", detail: String(error.message || error), ...info });
++        }
++        set({ phase: "available", interactive, ...info });
++        if (settings().autoDownload) download();
++        return view();
++      } catch (error) {
++        return set({ phase: "error", interactive, reason: "check", detail: String(error.message || error), ...about(kept || {}) });
++      } finally { checking = null; }
++    })();
++    return checking;
++  }
++
++  function download() {
++    if (["ready", "installing"].includes(state.phase)) return Promise.resolve(view());
++    if (downloading) return downloading;
++    if (state.phase !== "available") return check({ interactive: true });
++    const info = about();
++    set({ phase: "downloading", ...info, percent: 0, transferred: 0, total: 0 });
++    downloading = (async () => {
++      try {
++        failed = null;
++        const eng = updater();
++        eng.autoInstallOnAppQuit = true;
++        await eng.downloadUpdate();
++        if (failed) throw failed;
++        eng.autoInstallOnAppQuit = false;
++        quitHandled = false;
++        return set({ phase: "ready", ...info });
++      } catch (error) {
++        return set({ phase: "error", reason: "download", detail: String(error.message || error), ...info });
++      } finally { downloading = null; }
++    })();
++    return downloading;
++  }
++
++  // the service must be idle and stopped before the installer replaces it; drafts are saved first
++  async function stopService() {
++    const health = await within(callService("/api/ping"), 5000, "The service check");
++    if (health.busy !== false) return false;
++    await within(saveDrafts(), 5000, "Saving drafts").catch(() => {});
++    await within(callService("/api/shutdown", {}), 10000, "Stopping the service");
++    return true;
++  }
++
++  // Restart to update: install now (silently) and open Freehand again
++  async function restart() {
++    if (state.phase !== "ready") return view();
++    const info = about();
++    let stopped = false;
++    try {
++      if (!(await stopService())) return set({ phase: "ready", ...info, busy: true });
++      stopped = true;
++      set({ phase: "installing", ...info });
++      quitHandled = true;
++      updater().quitAndInstall(true, true);
++      if (failed) throw failed;
++      return view();
++    } catch (error) {
++      quitHandled = false;
++      if (stopped) { try { await recoverService(); } catch { /* Service Health offers recovery */ } }
++      return set({ phase: "ready", ...info, failedToStart: true, detail: String(error.message || error) });
++    }
++  }
++
++  // app.on("before-quit"): a downloaded update is installed as Freehand quits, once the service is idle and stopped;
++  // if it is busy (or does not answer), Freehand quits without it and offers it again next time
++  function beforeQuit(event, quit) {
++    if (state.phase !== "ready" || quitHandled) return false;
++    quitHandled = true;
++    event.preventDefault();
++    (async () => {
++      try { if (await stopService()) updater().autoInstallOnAppQuit = true; } catch { /* quits without installing */ }
++      quit();
++    })();
++    return true;
++  }
++
++  function schedule() {
++    if (first) timers.clearTimeout(first);
++    if (every) timers.clearInterval(every);
++    first = every = null;
++    if (!scheduled || !settings().autoCheck) return false;
++    first = timers.setTimeout(() => { first = null; check(); }, firstMs);
++    every = timers.setInterval(() => check(), everyMs);
++    return true;
++  }
++
++  function configure(changes) {
++    const now = settings(), next = { ...now };
++    if (changes && typeof changes.autoCheck === "boolean") next.autoCheck = changes.autoCheck;
++    if (changes && typeof changes.autoDownload === "boolean") next.autoDownload = changes.autoDownload;
++    remember({ updates: next });
++    if (next.autoCheck !== now.autoCheck) schedule();
++    if (next.autoDownload && !now.autoDownload && state.phase === "available") download();
++    onState(view());
++    return next;
++  }
++
++  return { check, download, restart, beforeQuit, schedule, configure, settings, state: view,
++    stop: () => { if (first) timers.clearTimeout(first); if (every) timers.clearInterval(every); first = every = null; } };
++}
++
++module.exports = { createWindowsUpdates, updateSettings, releaseNotes, EVERY_MS, FIRST_MS, PHASES };
+diff --git a/desktop/windows/updatewindow.js b/desktop/windows/updatewindow.js
+new file mode 100644
+index 0000000..620a66e
+--- /dev/null
++++ b/desktop/windows/updatewindow.js
+@@ -0,0 +1,100 @@
++// The update window (Help -> Check for Updates…, the tray's Check for Updates…, Settings): what the updater is doing,
++// in the page's theme and language, like About. It shows checking, up to date, an update with its notes and Download,
++// the download's progress, Restart to update, and what went wrong with a way to try again or download it by hand. It
++// replaces the system's message boxes the updater used to show (desktop/updates.js still has them for other systems).
++// Copyright (c) 2026 ADADP AI LTD, MIT License.
++"use strict";
++const path = require("node:path");
++const { t } = require("./language");
++const { resolveTheme, themeQuery } = require("./themes");
++
++const UPDATE_DIR = path.join(__dirname, "update");
++const WIDTH = 560, HEIGHT = 240, MIN = 150, MAX = 560;
++
++// every word the window shows; {v} is a version, {a} and {b} amounts, filled in by the page
++const WORDS = {
++  title: "Software update", checking: "Checking for updates…", checkingDetail: "Looking for a newer Freehand on GitHub.",
++  none: "Freehand is up to date", noneDetail: "You have version {v}, the newest available.",
++  available: "Freehand {v} is available", availableDetail: "You have version {v}.", notes: "What's new",
++  download: "Download", later: "Later", releaseNotes: "Release notes",
++  downloading: "Downloading Freehand {v}…", progress: "{a} of {b}",
++  ready: "Ready to install", readyDetail: "Freehand {v} has been downloaded. Restart Freehand to finish updating; it is also installed when you quit.",
++  restart: "Restart to update", busy: "Finish running tasks and close terminals first; the update is kept.",
++  failedToStart: "The installer could not start. Your update is kept; try again.",
++  installing: "Installing…", installingDetail: "Freehand will open again in a moment.",
++  error: "Couldn't update", errorCheck: "Check your connection and try again, or download the installer yourself.",
++  errorDownload: "The download did not finish. Try again, or download the installer yourself.",
++  retry: "Try again", openDownload: "Open download page",
++};
++
++function updateWords(language) {
++  const words = {};
++  for (const [key, text] of Object.entries(WORDS)) words[key] = t(text, language);
++  return { ...words, lang: language === "he" ? "he" : "en", dir: language === "he" ? "rtl" : "ltr" };
++}
++
++// what the updater says, with its error in the window's language where the shell knows the words
++const localized = (view, language) => view && view.detail ? { ...view, detail: t(view.detail, language) } : view;
++
++function createUpdateWindow({ BrowserWindow, ipcMain, shell, nativeTheme, getParent, pageTheme, icon, iconDataUrl,
++  language = () => "en", updates }) {
++  let window = null;
++  const trusted = (event) => { if (!window || event.sender !== window.webContents) throw new Error("Untrusted window"); };
++  const safe = (url) => typeof url === "string" && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/releases\//.test(url);
++  ipcMain.handle("update-load", (event) => {
++    trusted(event);
++    return { words: updateWords(language()), state: localized(updates.state(), language()), icon: iconDataUrl ? iconDataUrl() : "" };
++  });
++  // the page's height for the state it shows; the window is shown once it has it
++  ipcMain.handle("update-fit", (event, height) => {
++    trusted(event);
++    const h = Math.round(Number(height));
++    if (Number.isFinite(h) && h > 0) window.setContentSize(WIDTH, Math.min(MAX, Math.max(MIN, h)));
++    if (!window.isVisible()) window.show();
++    return true;
++  });
++  ipcMain.handle("update-action", async (event, action) => {
++    trusted(event);
++    const now = updates.state();
++    if (action === "check") return updates.check({ interactive: true });
++    if (action === "download") return updates.download();
++    if (action === "restart") return updates.restart();
++    if (action === "notes" && safe(now.url)) { await shell.openExternal(now.url); return true; }
++    if (action === "open-download" && safe(now.download || now.url)) { await shell.openExternal(now.download || now.url); return true; }
++    if (action === "later" || action === "close") { if (window && !window.isDestroyed()) window.close(); return true; }
++    return false;
++  });
++  return {
++    // the updater's news, for an open window
++    state(view) { if (window && !window.isDestroyed()) window.webContents.send("update-state", localized(view, language())); },
++    async open({ check = true } = {}) {
++      if (!window || window.isDestroyed()) {
++        const look = resolveTheme(await pageTheme(), Boolean(nativeTheme?.shouldUseDarkColors));
++        const parent = getParent ? getParent() : null;
++        window = new BrowserWindow({
++          width: WIDTH, height: HEIGHT, useContentSize: true, resizable: false, minimizable: false, maximizable: false,
++          fullscreenable: false, title: t(WORDS.title, language()), icon, show: false, autoHideMenuBar: true,
++          backgroundColor: look.background, ...(parent && !parent.isDestroyed() ? { parent } : {}),
++          webPreferences: { preload: path.join(UPDATE_DIR, "preload.js"), contextIsolation: true, sandbox: true,
++            nodeIntegration: false, spellcheck: false },
++        });
++        window.setMenuBarVisibility(false);
++        const shown = window, here = shown.webContents;
++        here.setWindowOpenHandler(() => ({ action: "deny" }));
++        here.on("will-navigate", (event) => event.preventDefault());
++        here.on("before-input-event", (event, input) => {
++          if (input.type === "keyDown" && input.key === "Escape") { event.preventDefault(); shown.close(); }
++        });
++        shown.on("closed", () => { if (window === shown) window = null; });
++        // shown when the page has its height (update-fit); if it never says, once it is drawn and a moment later
++        shown.once("ready-to-show", () => setTimeout(() => { if (!shown.isDestroyed() && !shown.isVisible()) shown.show(); }, 700));
++        await shown.loadFile(path.join(UPDATE_DIR, "update.html"), { query: themeQuery(look, language()) });
++      } else { window.show(); window.focus(); }
++      if (check) updates.check({ interactive: true });
++      return window;
++    },
++    window: () => window,
++  };
++}
++
++module.exports = { createUpdateWindow, updateWords, localized, WORDS, UPDATE_DIR };
 diff --git a/pyproject.toml b/pyproject.toml
 index a32b933..201d0aa 100644
 --- a/pyproject.toml
@@ -5594,7 +6198,7 @@ index 41b8477..25cad39 100644
  #outbox .pics img { height: 64px; }
  
 diff --git a/src/freehand/web/app.js b/src/freehand/web/app.js
-index 925061b..ecaadc9 100644
+index 925061b..368048c 100644
 --- a/src/freehand/web/app.js
 +++ b/src/freehand/web/app.js
 @@ -54,6 +54,7 @@ const icon = (name) => {
@@ -5683,7 +6287,7 @@ index 925061b..ecaadc9 100644
    usage: "usage", workspaces: "workspaces", trash: "trash" };
  
  // an option with a glyph shows only the glyph; its words stay in the button, for a screen reader and a tooltip
-@@ -5657,6 +5675,23 @@ async function openSettings(tab = null, adding = null) {
+@@ -5657,6 +5675,47 @@ async function openSettings(tab = null, adding = null) {
              else draw();
            }, "Notify when a reply is ready")));
          if (notifyNote) pane.append(el("p", "lede warn", notifyNote));
@@ -5704,10 +6308,34 @@ index 925061b..ecaadc9 100644
 +            traySlot.replaceChildren(el("h3", "", "Window"), row);
 +          }).catch(() => {});
 +        }
++        // the unofficial Windows build: updates are checked and downloaded quietly, and installed on restart or quit
++        // (desktop/windows/updater.js); both on by default
++        if (desktop?.updateSettings) {
++          const updateSlot = el("div", "update-setting-slot");
++          pane.append(updateSlot);
++          desktop.updateSettings().then((now) => {
++            if (!now || !alive()) return;
++            const change = async (changes) => {
++              try { await desktop.setUpdateSettings(changes); } catch (err) { toast(err.message); }
++            };
++            const checkRow = card("Automatically check for updates", "Checks quietly when Freehand starts and every "
++              + "few hours. On by default.", toggle(now.autoCheck, (on) => change({ autoCheck: on }),
++              "Automatically check for updates"));
++            const downloadRow = card("Automatically download updates in the background", "A downloaded update is "
++              + "installed when you restart or quit Freehand. On by default.", toggle(now.autoDownload,
++              (on) => change({ autoDownload: on }), "Automatically download updates in the background"));
++            const open = el("button", "btn", "Check for updates…");
++            open.type = "button";
++            open.addEventListener("click", () => desktop.openUpdates());
++            const checkNow = card("Check for updates", "Opens the update window.", open);
++            checkRow.classList.add("update-setting"); downloadRow.classList.add("update-setting");
++            updateSlot.replaceChildren(el("h3", "", "Updates"), checkRow, downloadRow, checkNow);
++          }).catch(() => {});
++        }
          const limits = el("div", "settings-more");
          pane.append(limits);
          window.freehandWorkbench?.render("limits", limits);
-@@ -5735,6 +5770,12 @@ async function openSettings(tab = null, adding = null) {
+@@ -5735,6 +5794,12 @@ async function openSettings(tab = null, adding = null) {
            add();
          });
          pane.append(form);
@@ -5720,7 +6348,7 @@ index 925061b..ecaadc9 100644
        },
        skills() {
          // the person's own skills are listed (and edited) above, by the workbench; a project's come from its folder
-@@ -5753,6 +5794,13 @@ async function openSettings(tab = null, adding = null) {
+@@ -5753,6 +5818,13 @@ async function openSettings(tab = null, adding = null) {
            + "start of every conversation" : `Not written yet. Write ${short(where)} and the model reads it at the `
            + "start of every conversation.", copyPath));
        },
@@ -5734,7 +6362,7 @@ index 925061b..ecaadc9 100644
        about() {
          const hero = el("div", "about-hero");
          const mark = el("img");
-@@ -5811,6 +5859,7 @@ async function openSettings(tab = null, adding = null) {
+@@ -5811,6 +5883,7 @@ async function openSettings(tab = null, adding = null) {
        }
      };
      for (const [id, label] of TABS) {
@@ -5742,7 +6370,7 @@ index 925061b..ecaadc9 100644
        if (SETTINGS_GROUPS[id]) nav.append(el("h3", "settings-group", SETTINGS_GROUPS[id]));
        const button = el("button", "", label);
        button.type = "button";
-@@ -6116,7 +6165,7 @@ $("title").addEventListener("click", () => {
+@@ -6116,7 +6189,7 @@ $("title").addEventListener("click", () => {
      title.removeEventListener("keydown", keys);
      const cur = view.state?.title || "";
      const name = title.textContent.trim();
@@ -5770,10 +6398,10 @@ index 0000000..332bf23
 +})();
 diff --git a/src/freehand/web/i18n-he.js b/src/freehand/web/i18n-he.js
 new file mode 100644
-index 0000000..0c67670
+index 0000000..8853e73
 --- /dev/null
 +++ b/src/freehand/web/i18n-he.js
-@@ -0,0 +1,1425 @@
+@@ -0,0 +1,1433 @@
 +// Hebrew (עברית) for the web interface, added by the unofficial Windows build. UI chrome only, like the Chinese table in
 +// i18n.js: messages, code, paths, terminal output and model/provider diagnostics are never translated. Keys are the English
 +// text exactly as the page writes it; i18n.js looks them up when the language is "he". Product and technical names (Freehand,
@@ -7027,6 +7655,14 @@ index 0000000..0c67670
 +// text, titles, placeholders, aria-labels, confirm dialogs) and every message built from a template, which needs a
 +// pattern of its own because Chinese takes it whole from tr(). Names stay in English and are listed as themselves.
 +Object.assign(window.freehandHebrew.table, {
++  // 0.1.5-win.3: updates (Settings -> General, the update notice)
++  "Automatically check for updates": "בדיקה אוטומטית של עדכונים",
++  "Checks quietly when Freehand starts and every few hours. On by default.": "בודק בשקט כש-Freehand נפתח וכל כמה שעות. מופעל כברירת מחדל.",
++  "Automatically download updates in the background": "הורדה אוטומטית של עדכונים ברקע",
++  "A downloaded update is installed when you restart or quit Freehand. On by default.": "עדכון שהורד מותקן כשמפעילים מחדש את Freehand או יוצאים ממנו. מופעל כברירת מחדל.",
++  "Check for updates…": "בדיקת עדכונים…", "Opens the update window.": "פותח את חלון העדכונים.",
++  "Update ready": "עדכון מוכן", "Update available": "עדכון זמין", "Downloading update…": "מוריד עדכון…",
++  "Restart to update": "הפעלה מחדש לעדכון", "Hide until the next update": "הסתרה עד העדכון הבא",
 +  // themes (Settings -> Appearance)
 +  "CAB Parchment": "קלף CAB", "Omarchy (Tokyo Night)": "Omarchy (לילה בטוקיו)", "Theme": "ערכת נושא",
 +  // names that stay as they are
@@ -7311,7 +7947,7 @@ index 5a17a3b..a97e12b 100644
 +  window.freehandI18n = { zh, patterns, hebrew, translate };
  })();
 diff --git a/src/freehand/web/index.html b/src/freehand/web/index.html
-index 3860cc3..04ffe67 100644
+index 3860cc3..e2f204f 100644
 --- a/src/freehand/web/index.html
 +++ b/src/freehand/web/index.html
 @@ -6,11 +6,14 @@
@@ -7329,7 +7965,7 @@ index 3860cc3..04ffe67 100644
  </head>
  <body>
  <script src="/pen.js"></script>
-@@ -140,6 +143,7 @@
+@@ -140,9 +143,11 @@
  <script src="/state.js"></script>
  <script src="/app.js"></script>
  <script src="/suggestions.js"></script>
@@ -7337,6 +7973,10 @@ index 3860cc3..04ffe67 100644
  <script src="/i18n.js"></script>
  <script src="/workbench.js"></script>
  <script src="/terminal.js"></script>
+ <script src="/panels.js"></script>
++<script src="/update-notice.js"></script>
+ </body>
+ </html>
 diff --git a/src/freehand/web/panels.css b/src/freehand/web/panels.css
 index bb151ef..7b817e2 100644
 --- a/src/freehand/web/panels.css
@@ -7433,7 +8073,7 @@ index b3f32ac..18e3cd4 100644
  
 diff --git a/src/freehand/web/rtl.css b/src/freehand/web/rtl.css
 new file mode 100644
-index 0000000..ae987e2
+index 0000000..b6a0735
 --- /dev/null
 +++ b/src/freehand/web/rtl.css
 @@ -0,0 +1,51 @@
@@ -7471,7 +8111,7 @@ index 0000000..ae987e2
 +/* islands that read left to right in every language */
 +[dir="rtl"] :is(pre, code, kbd, samp, .math, .terminal-screen, .termdock .xterm, .xterm, .cmd:not(.description),
 +  .diff, .d-body, .code-bar, .file-name, .commit-row, .path, .mermaid, .model-status, .diagnostic, .raw,
-+  input[type="url"], input.mono, textarea.mono, .mono) { direction: ltr; unicode-bidi: isolate; }
++  input[type="url"], input.mono, textarea.mono, .mono:not(.model-logo)) { direction: ltr; unicode-bidi: isolate; }
 +[dir="rtl"] pre, [dir="rtl"] pre code { text-align: left; }
 +[dir="rtl"] :not(pre) > code { unicode-bidi: isolate; }
 +/* paths and model names inside right-to-left text keep their own order */
@@ -7520,10 +8160,10 @@ index 5a1d7ce..81c9da8 100644
    };
 diff --git a/src/freehand/web/themes.css b/src/freehand/web/themes.css
 new file mode 100644
-index 0000000..36b0641
+index 0000000..2b47026
 --- /dev/null
 +++ b/src/freehand/web/themes.css
-@@ -0,0 +1,44 @@
+@@ -0,0 +1,63 @@
 +/* Two more themes, added by the unofficial Windows build (0.1.5-win.2): CAB Parchment and Omarchy (Tokyo Night).
 +   Their palettes are ADADP CAB's own (src/styles/v091-appearance.css, "light" = CAB Parchment, and
 +   src/styles/v092-tokyo-night.css, adapted there from Omarchy's Tokyo Night theme). Each one sits on the light or dark
@@ -7568,6 +8208,100 @@ index 0000000..36b0641
 +:root[data-palette="omarchy"] ::placeholder { color: var(--faint); opacity: 1; }
 +:root[data-palette="omarchy"] :focus-visible { outline-color: #7aa2f7; }
 +:root[data-palette="cab-parchment"] input, :root[data-palette="cab-parchment"] textarea { caret-color: #00675c; }
++
++/* the Windows build's update notice, above the sidebar's footer (update-notice.js) */
++.update-notice { position: relative; display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 6px 8px;
++  margin: 8px 4px 0; padding: 10px 12px; border: 1px solid var(--hair); border-radius: 10px; background: var(--hover);
++  box-shadow: 0 1px 2px rgba(0, 0, 0, .06); }
++.update-notice .update-text { all: unset; cursor: pointer; display: flex; flex-direction: column; gap: 1px; min-width: 0;
++  padding-inline-end: 14px; }
++.update-notice .update-text b { color: var(--ink); font-size: 12.5px; font-weight: 600; }
++.update-notice .update-version { color: var(--muted); font-size: 11.5px; direction: ltr; unicode-bidi: isolate; text-align: start; }
++[dir="rtl"] .update-notice .update-version { text-align: right; }
++.update-notice .update-go { grid-column: 1 / -1; justify-self: stretch; padding: 6px 10px; border-radius: 8px; cursor: pointer;
++  border: 1px solid var(--accent, var(--ink)); background: var(--accent, var(--ink)); color: #fff;
++  font: inherit; font-size: 12.5px; font-weight: 600; }
++.update-notice .update-go:hover { filter: brightness(1.08); }
++.update-notice .update-bar { grid-column: 1 / -1; height: 5px; border-radius: 999px; background: var(--fill, var(--hair)); overflow: hidden; }
++.update-notice .update-bar span { display: block; height: 100%; background: var(--accent, var(--ink)); border-radius: inherit; }
++.update-notice .update-hide { position: absolute; inset-block-start: 4px; inset-inline-end: 6px; border: 0; background: none;
++  color: var(--faint); font-size: 15px; line-height: 1; padding: 2px 4px; cursor: pointer; border-radius: 4px; }
++.update-notice .update-hide:hover { color: var(--ink); background: var(--hover); }
+diff --git a/src/freehand/web/update-notice.js b/src/freehand/web/update-notice.js
+new file mode 100644
+index 0000000..7137dd3
+--- /dev/null
++++ b/src/freehand/web/update-notice.js
+@@ -0,0 +1,69 @@
++// The unofficial Windows build: a small notice above the sidebar's footer when an update needs the person — one that
++// is ready ("Restart to update"), or, with automatic downloads off, one that can be downloaded. Nothing shows while
++// the app checks or downloads on its own. The desktop shell says what the updater is doing (desktop/windows/updater.js);
++// clicking the notice's text opens the update window. Nothing here runs in a browser.
++"use strict";
++(() => {
++  const desktop = window.freehandDesktop;
++  if (!desktop || !desktop.onUpdateState) return;
++  const tr = (en) => document.documentElement.lang === "he" ? window.freehandI18n?.translate(en, "he") || en : en;
++  let last = null, hidden = "", asked = false, box = null;
++
++  function make(tag, cls = "", text = "") {
++    const node = document.createElement(tag);
++    if (cls) node.className = cls;
++    if (text) node.textContent = text;
++    return node;
++  }
++
++  function draw() {
++    const s = last;
++    const foot = document.querySelector("#side .side-foot");
++    if (!foot) return;
++    const key = s ? `${s.phase}:${s.version || ""}` : "";
++    let title = "", action = null, label = "", progress = null;
++    if (s && s.phase === "ready") { title = tr("Update ready"); label = tr("Restart to update"); action = () => desktop.restartToUpdate(); }
++    else if (s && s.phase === "available" && !s.settings?.autoDownload) {
++      title = tr("Update available"); label = tr("Download");
++      action = () => { asked = true; desktop.downloadUpdate(); };
++    } else if (s && s.phase === "downloading" && asked) { title = tr("Downloading update…"); progress = Math.max(2, s.percent || 0); }
++    if (!title || hidden === key) { if (box) box.remove(); box = null; return; }
++    if (!box) { box = make("div", "update-notice"); box.setAttribute("role", "status"); }
++    const text = make("button", "update-text");
++    text.type = "button";
++    text.append(make("b", "", title), make("span", "update-version", `Freehand ${s.version || ""}`));
++    text.addEventListener("click", () => desktop.openUpdates());
++    const parts = [text];
++    if (action) {
++      const go = make("button", "update-go", label);
++      go.type = "button";
++      go.addEventListener("click", action);
++      parts.push(go);
++    }
++    if (progress !== null) {
++      const bar = make("div", "update-bar"), fill = make("span");
++      fill.style.width = `${progress}%`;
++      bar.append(fill);
++      parts.push(bar);
++    }
++    const close = make("button", "update-hide", "×");
++    close.type = "button";
++    close.setAttribute("aria-label", tr("Hide until the next update"));
++    close.title = tr("Hide until the next update");
++    close.addEventListener("click", () => { hidden = key; draw(); });
++    parts.push(close);
++    box.replaceChildren(...parts);
++    if (!box.isConnected) foot.before(box);
++  }
++
++  function show(state) {
++    if (!state || typeof state !== "object") return;
++    if (state.phase !== "downloading" && state.phase !== "available") asked = state.phase === "error" ? false : asked;
++    last = state;
++    draw();
++  }
++  window.freehandUpdateNotice = { show };                  // the smoke test draws each state with it
++  desktop.onUpdateState(show);
++  desktop.updateState?.().then(show).catch(() => {});
++  new MutationObserver(draw).observe(document.documentElement, { attributes: true, attributeFilter: ["lang"] });
++})();
 diff --git a/src/freehand/web/workbench.css b/src/freehand/web/workbench.css
 index 7af9e1b..6cbbc3d 100644
 --- a/src/freehand/web/workbench.css
@@ -7668,7 +8402,7 @@ index 7af9e1b..6cbbc3d 100644
 +.wb-mcp-review p.warn { color: var(--amber); }
 +.workbench a.btn { text-decoration: none; display: inline-flex; align-items: center; }
 diff --git a/src/freehand/web/workbench.js b/src/freehand/web/workbench.js
-index 60c4f9d..7f7e0ec 100644
+index 60c4f9d..8033c80 100644
 --- a/src/freehand/web/workbench.js
 +++ b/src/freehand/web/workbench.js
 @@ -8,7 +8,9 @@
@@ -8066,7 +8800,20 @@ index 60c4f9d..7f7e0ec 100644
          card(tr("Density", "密度"), tr("Room between lines of lists and messages", "列表与消息的间距"),
            seg([["comfortable", tr("Comfortable", "舒适")], ["compact", tr("Compact", "紧凑")]], prefs.density,
              (v) => { change("density", v); open("appearance"); })),
-@@ -2681,7 +2969,9 @@
+@@ -2635,7 +2923,11 @@
+         }
+       })));
+       if (desktop?.checkUpdates) help.push(card(tr("Updates", "更新"), "", button(tr("Check for updates", "检查更新"),
+-        async () => { const result = await desktop.checkUpdates(); toast(result.message); })));
++        async () => {
++          // the Windows build: the update window; elsewhere the updater's message
++          if (desktop.openUpdates) { desktop.openUpdates(); return; }
++          const result = await desktop.checkUpdates(); toast(result.message);
++        })));
+       const config = card(tr("Configuration", "配置"), data.config_ok ? "" : data.config_error,
+         value(data.config_ok ? tr("Valid", "有效") : tr("Invalid", "无效")));
+       if (!data.config_ok) config.append(button(tr("Back up and reset…", "备份并重置…"), async () => {
+@@ -2681,7 +2973,9 @@
      }
    }, true);
    function applyAppearance() {
@@ -8077,7 +8824,7 @@ index 60c4f9d..7f7e0ec 100644
      document.documentElement.dataset.density = prefs.density;
      document.documentElement.dataset.font = prefs.font;
      document.documentElement.style.setProperty("--user-font-size", `${prefs.size || 14}px`);
-@@ -2693,6 +2983,7 @@
+@@ -2693,6 +2987,7 @@
      input.placeholder = tr("Ask anything, or describe a task", "问个问题，或描述你想完成的任务");
      if (!view.state?.title && !$("title").isContentEditable) $("title").textContent = tr("New conversation", "新建会话");
      window.freehandLanguage?.(prefs.language);
@@ -8270,10 +9017,10 @@ index bdf72d4..ac74022 100644
 +    return skill_install.install(str(data.get("id") or ""), names, replace=data.get("replace") is True)
 diff --git a/tests/desktop_about_windows.js b/tests/desktop_about_windows.js
 new file mode 100644
-index 0000000..c14f578
+index 0000000..0a7fb20
 --- /dev/null
 +++ b/tests/desktop_about_windows.js
-@@ -0,0 +1,132 @@
+@@ -0,0 +1,144 @@
 +// Help -> About Freehand in the unofficial Windows build (desktop/windows/about.js).
 +const assert = require("node:assert/strict");
 +const { test } = require("node:test");
@@ -8339,6 +9086,7 @@ index 0000000..c14f578
 +      this.webContents = Object.assign(new EventEmitter(), { setWindowOpenHandler() {} }); made.push(this); }
 +    setMenuBarVisibility() {}
 +    async loadFile(file, options) { this.loaded = { file, options }; this.emit("ready-to-show"); }
++    setContentSize(w, h) { this.size = [w, h]; }
 +    show() { this.visible = true; } focus() {} isDestroyed() { return this.destroyed; } isVisible() { return this.visible; }
 +    close() { this.destroyed = true; this.emit("closed"); }
 +  }
@@ -8355,15 +9103,14 @@ index 0000000..c14f578
 +  assert.equal(en.rows[2][1], "https://github.com/saharben/freehand-windows");
 +  assert.equal(en.note, DISCLAIMER);
 +  assert.match(en.copyright[0], /Copyright \(c\) 2026 ADADP AI LTD, MIT License/);
-+  assert.equal(en.close, "Close");
++  assert.equal(en.close, undefined);                 // no Close button: Esc and the title bar's close button
 +  const he = aboutContent(pkg, "0.1.3-win.2", versions, "he");
 +  assert.equal(he.dir, "rtl");
 +  assert.equal(he.title, "אודות Freehand");
-+  assert.equal(he.close, "סגירה");
 +  assert.match(he.rows[1][1], /microsoft\/FreeHand v0\.1\.3 \(קומיט \u20660123456789ab\u2069\)/);
 +});
 +
-+test("the About window opens hidden in the theme's colour, closes with Esc or Close, and its links open what they say", async () => {
++test("the About window opens hidden in the theme's colour, wide, at the height of its page, closes with Esc, and its links open what they say", async () => {
 +  const { BrowserWindow, ipcMain, handlers, made } = fakeWindows();
 +  const opened = [];
 +  const shell = { openExternal: async (u) => opened.push(`url ${u}`), openPath: async (p) => opened.push(`path ${p}`) };
@@ -8377,8 +9124,15 @@ index 0000000..c14f578
 +  assert.equal(made[0].options.title, "אודות Freehand");
 +  assert.deepEqual(made[0].loaded.options.query, { theme: "dark", palette: "omarchy", lang: "he", dir: "rtl" });
 +  assert.match(made[0].loaded.file, /about[\\/]about\.html$/);
-+  assert.equal(win.visible, true);
++  assert.ok(made[0].options.width >= 700 && made[0].options.useContentSize, "wide enough that a line does not break for a word or two");
++  assert.equal(win.visible, false);                   // shown once the page has its height
 +  const event = { sender: win.webContents };
++  await assert.rejects(async () => handlers["about-fit"]({ sender: {} }, 400), /Untrusted window/);
++  await handlers["about-fit"](event, 431);
++  assert.deepEqual(win.size, [made[0].options.width, 431]);
++  assert.equal(win.visible, true);
++  await handlers["about-fit"](event, 5000);           // bounded
++  assert.deepEqual(win.size, [made[0].options.width, 760]);
 +  assert.equal((await handlers["about-load"](event)).dir, "rtl");
 +  await assert.rejects(async () => handlers["about-load"]({ sender: {} }), /Untrusted window/);
 +  await handlers["about-action"](event, "repo");
@@ -8401,10 +9155,15 @@ index 0000000..c14f578
 +  assert.match(main, /label: t\("About Freehand"\), click: \(\) => openAbout\(\)/);
 +  assert.match(main, /ipcMain\.handle\("open-about"/);
 +  const html = fs.readFileSync(path.join(__dirname, "..", "desktop", "windows", "about", "about.html"), "utf8");
-+  assert.match(html, /data-action="close"/);
++  assert.doesNotMatch(html, /data-action="close"|id="close"/);   // no Close button at the bottom
++  assert.match(html, /data-action="repo"/);
 +  assert.match(html, /default-src 'none'/);
 +  const page = fs.readFileSync(path.join(__dirname, "..", "desktop", "windows", "about", "about.js"), "utf8");
 +  assert.match(page, /event\.key === "Escape"/);
++  assert.match(page, /freehandAbout\.fit\(/);
++  assert.match(page, /info\.note\.split\(/, "the disclaimer is a sentence per line");
++  const css = fs.readFileSync(path.join(__dirname, "..", "desktop", "windows", "about", "about.css"), "utf8");
++  assert.doesNotMatch(css, /\.primary|footer/);
 +});
 diff --git a/tests/desktop_language_windows.js b/tests/desktop_language_windows.js
 new file mode 100644
@@ -8665,10 +9424,10 @@ index 0000000..a1d1e10
 +});
 diff --git a/tests/desktop_themes_windows.js b/tests/desktop_themes_windows.js
 new file mode 100644
-index 0000000..b5ce89f
+index 0000000..3fc9397
 --- /dev/null
 +++ b/tests/desktop_themes_windows.js
-@@ -0,0 +1,111 @@
+@@ -0,0 +1,122 @@
 +// Themes and windows that open with no flash (the unofficial Windows build, 0.1.5-win.2): the page's five themes (System,
 +// Light, Dark, CAB Parchment, Omarchy (Tokyo Night)), the colour each window is made with, the address that carries the
 +// theme to the manual viewer and About before their first paint, and the right-to-left layout of Hebrew.
@@ -8779,6 +9538,17 @@ index 0000000..b5ce89f
 +  assert.match(rtl, /direction: ltr/);
 +  assert.match(rtl, /unicode-bidi: plaintext/);
 +  assert.match(rtl, /data-icon="chev"/);
++});
++
++test("Hebrew: a model's brand icon keeps its space from the name (0.1.5-win.3)", () => {
++  // the mark is .model-logo.mono; the left-to-right island for .mono made it ltr inside a right-to-left line, so its
++  // margin-inline-end fell on the far side and the name touched it
++  const web = path.join(__dirname, "..", "src", "freehand", "web");
++  const rtl = fs.readFileSync(path.join(web, "rtl.css"), "utf8");
++  assert.match(rtl, /\.mono:not\(\.model-logo\)\) \{ direction: ltr;/);
++  assert.doesNotMatch(rtl, /[ ,(]\.mono\)\s*\{\s*direction: ltr/);
++  const app = fs.readFileSync(path.join(web, "app.css"), "utf8");
++  assert.match(app, /\.model-logo \{[^}]*margin-inline-end: 6px/);
 +});
 diff --git a/tests/desktop_tray_windows.js b/tests/desktop_tray_windows.js
 new file mode 100644
@@ -8954,6 +9724,273 @@ index 0000000..756e4d8
 +  assert.match(builder, /"windows\/tray\.js"/);
 +  const page = fs.readFileSync(path.join(__dirname, "..", "src", "freehand", "web", "app.js"), "utf8");
 +  assert.match(page, /card\("Minimize to tray on close"/);
++});
+diff --git a/tests/desktop_update_window_windows.js b/tests/desktop_update_window_windows.js
+new file mode 100644
+index 0000000..905a62c
+--- /dev/null
++++ b/tests/desktop_update_window_windows.js
+@@ -0,0 +1,261 @@
++// The unofficial Windows build's updates since 0.1.5-win.3 (desktop/windows/updater.js, windows/updatewindow.js,
++// windows/update/): the two switches and their defaults, the quiet schedule, the states the update window shows,
++// install on restart or quit only once the local service is idle and stopped, and that a build with the old flow
++// (0.1.5-win.2) still finds the new release the way it always did.
++const assert = require("node:assert/strict");
++const fs = require("node:fs");
++const path = require("node:path");
++const { EventEmitter } = require("node:events");
++const { test } = require("node:test");
++const { createWindowsUpdates, updateSettings, releaseNotes, EVERY_MS } = require("../desktop/windows/updater");
++const { createUpdateWindow, updateWords, WORDS } = require("../desktop/windows/updatewindow");
++const { latestRelease, installerNames, installerURL, RELEASES } = require("../desktop/updates");
++
++const ROOT = path.join(__dirname, "..");
++const read = (...p) => fs.readFileSync(path.join(ROOT, ...p), "utf8");
++const NAME = "Freehand-Unofficial-Windows-0.1.5-win.3-x64-Setup.exe";
++const release = { tag_name: "v0.1.5-win.3", draft: false, prerelease: false, body: "## Changed\r\n- Updates in the app.\n\n\n\n<!-- x -->",
++  assets: [{ name: NAME, browser_download_url: `${RELEASES}/download/v0.1.5-win.3/${NAME}` }] };
++
++function fakeEngine({ metadata = true, failDownload = false } = {}) {
++  const engine = new EventEmitter();
++  Object.assign(engine, { feeds: [], installs: [], downloads: 0,
++    setFeedURL(feed) { this.feeds.push(feed); },
++    async checkForUpdates() {
++      return metadata ? { isUpdateAvailable: true, updateInfo: { version: "0.1.5-win.3", files: [{ url: NAME, sha512: "x" }] } } : null;
++    },
++    async downloadUpdate() {
++      this.downloads += 1;
++      this.emit("download-progress", { percent: 41.6, transferred: 62e6, total: 150e6 });
++      if (failDownload) { this.emit("error", new Error("net::ERR_CONNECTION_RESET")); throw new Error("net::ERR_CONNECTION_RESET"); }
++    },
++    quitAndInstall(silent, runAfter) { this.installs.push([silent, runAfter]); } });
++  return engine;
++}
++
++function setup({ saved = {}, busy = false, engine = fakeEngine(), found = [release], scheduled = true } = {}) {
++  let state = { updates: saved };
++  const calls = [], seen = [], timers = { made: [] };
++  Object.assign(timers, {
++    setTimeout: (fn, ms) => { const id = { fn, ms, kind: "timeout" }; timers.made.push(id); return id; },
++    setInterval: (fn, ms) => { const id = { fn, ms, kind: "interval" }; timers.made.push(id); return id; },
++    clearTimeout: (id) => { timers.made = timers.made.filter((t) => t !== id); },
++    clearInterval: (id) => { timers.made = timers.made.filter((t) => t !== id); },
++  });
++  const updates = createWindowsUpdates({ currentVersion: "0.1.5-win.2", channel: "preview", getUpdater: () => engine,
++    releases: async () => found, readState: () => state, remember: (changes) => { state = { ...state, ...changes }; },
++    callService: async (route) => { calls.push(route); return route === "/api/ping" ? { busy } : {}; },
++    saveDrafts: async () => calls.push("drafts"), recoverService: async () => calls.push("recover"),
++    onState: (view) => seen.push(view.phase), timers, scheduled });
++  return { updates, engine, calls, seen, timers, state: () => state };
++}
++const settle = () => new Promise((r) => setImmediate(r));
++
++test("both switches are on unless turned off, and are kept in the app's state", () => {
++  assert.deepEqual(updateSettings({}), { autoCheck: true, autoDownload: true });
++  assert.deepEqual(updateSettings(null), { autoCheck: true, autoDownload: true });
++  assert.deepEqual(updateSettings({ updates: { autoDownload: false } }), { autoCheck: true, autoDownload: false });
++  const { updates, state } = setup();
++  assert.deepEqual(updates.configure({ autoDownload: false }), { autoCheck: true, autoDownload: false });
++  assert.deepEqual(state().updates, { autoCheck: true, autoDownload: false });
++  updates.configure({ autoCheck: "yes" });             // not a boolean: unchanged
++  assert.deepEqual(state().updates, { autoCheck: true, autoDownload: false });
++});
++
++test("a quiet check at startup and every four hours, only while automatic checks are on", () => {
++  const on = setup();
++  assert.equal(on.updates.schedule(), true);
++  assert.deepEqual(on.timers.made.map((t) => [t.kind, t.ms]), [["timeout", 15000], ["interval", EVERY_MS]]);
++  assert.equal(EVERY_MS, 4 * 60 * 60 * 1000);
++  on.updates.configure({ autoCheck: false });          // turned off: the timers go
++  assert.equal(on.timers.made.length, 0);
++  on.updates.configure({ autoCheck: true });
++  assert.equal(on.timers.made.length, 2);
++  assert.equal(setup({ saved: { autoCheck: false } }).updates.schedule(), false);
++  assert.equal(setup({ scheduled: false }).updates.schedule(), false);   // development and smoke builds
++});
++
++test("up to date, then an update found and downloaded quietly, with its notes and progress", async () => {
++  const none = setup({ found: [] });
++  assert.equal((await none.updates.check()).phase, "none");
++  const auto = setup();
++  await auto.updates.check();
++  await settle(); await settle();
++  assert.deepEqual(auto.seen, ["checking", "available", "downloading", "downloading", "ready"]);
++  const view = auto.updates.state();
++  assert.equal(view.phase, "ready");
++  assert.equal(view.version, "0.1.5-win.3");
++  assert.equal(view.notes, "## Changed\n- Updates in the app.");
++  assert.equal(view.url, `${RELEASES}/tag/v0.1.5-win.3`);
++  assert.equal(auto.engine.feeds[0].url, `${RELEASES}/download/v0.1.5-win.3/`);   // latest.yml of that release
++  assert.equal(auto.engine.autoInstallOnAppQuit, false, "not installed on quit before the service is stopped");
++  assert.equal((await auto.updates.check()).phase, "ready", "a ready update is not checked again");
++});
++
++test("with automatic downloads off, the update waits for Download", async () => {
++  const manual = setup({ saved: { autoDownload: false } });
++  assert.equal((await manual.updates.check({ interactive: true })).phase, "available");
++  await settle();
++  assert.equal(manual.engine.downloads, 0);
++  assert.equal((await manual.updates.download()).phase, "ready");
++  assert.equal(manual.engine.downloads, 1);
++  const later = setup({ saved: { autoDownload: false } });  // turning automatic downloads on downloads it
++  await later.updates.check();
++  later.updates.configure({ autoDownload: true });
++  await settle(); await settle();
++  assert.equal(later.updates.state().phase, "ready");
++});
++
++test("what went wrong is shown with the download page, and the download can be tried again", async () => {
++  const broken = setup({ engine: fakeEngine({ metadata: false }) });
++  const view = await broken.updates.check({ interactive: true });
++  assert.equal(view.phase, "error");
++  assert.equal(view.reason, "check");
++  assert.equal(view.download, `${RELEASES}/download/v0.1.5-win.3/${NAME}`);
++  const reset = setup({ engine: fakeEngine({ failDownload: true }) });
++  await reset.updates.check();
++  await settle(); await settle();
++  assert.equal(reset.updates.state().phase, "error");
++  assert.equal(reset.updates.state().reason, "download");
++  const offline = setup();
++  offline.updates.check();
++  const failing = createWindowsUpdates({ currentVersion: "0.1.5-win.2", getUpdater: fakeEngine, releases: async () => { throw new Error("offline"); },
++    readState: () => ({}), remember: () => {}, callService: async () => ({}), saveDrafts: async () => {} });
++  assert.equal((await failing.check()).phase, "error");
++});
++
++test("Restart to update installs silently and opens Freehand again, once the service is idle and stopped", async () => {
++  const busy = setup({ busy: true });
++  await busy.updates.check(); await settle(); await settle();
++  const waiting = await busy.updates.restart();
++  assert.equal(waiting.phase, "ready");
++  assert.equal(waiting.busy, true);
++  assert.deepEqual(busy.engine.installs, []);
++  assert.ok(!busy.calls.includes("/api/shutdown"));
++  const idle = setup();
++  await idle.updates.check(); await settle(); await settle();
++  assert.equal((await idle.updates.restart()).phase, "installing");
++  assert.deepEqual(idle.calls, ["/api/ping", "drafts", "/api/shutdown"]);
++  assert.deepEqual(idle.engine.installs, [[true, true]]);
++});
++
++test("a downloaded update is installed as Freehand quits, unless the service is busy", async () => {
++  const idle = setup();
++  await idle.updates.check(); await settle(); await settle();
++  let prevented = false, quits = 0;
++  const event = { preventDefault: () => { prevented = true; } };
++  assert.equal(idle.updates.beforeQuit(event, () => { quits += 1; }), true);
++  assert.equal(prevented, true);
++  for (let i = 0; i < 5; i++) await settle();
++  assert.equal(quits, 1);
++  assert.equal(idle.engine.autoInstallOnAppQuit, true);
++  assert.deepEqual(idle.calls, ["/api/ping", "drafts", "/api/shutdown"]);
++  assert.equal(idle.updates.beforeQuit({ preventDefault() { throw new Error("not again"); } }, () => {}), false);
++  const busy = setup({ busy: true });
++  await busy.updates.check(); await settle(); await settle();
++  busy.updates.beforeQuit({ preventDefault() {} }, () => {});
++  for (let i = 0; i < 5; i++) await settle();
++  assert.equal(busy.engine.autoInstallOnAppQuit, false);
++  assert.ok(!busy.calls.includes("/api/shutdown"));
++  const nothing = setup({ found: [] });
++  await nothing.updates.check();
++  assert.equal(nothing.updates.beforeQuit({ preventDefault() { throw new Error("no"); } }, () => {}), false);
++});
++
++function fakeWindows() {
++  const made = [], handlers = {};
++  class BrowserWindow extends EventEmitter {
++    constructor(options) { super(); this.options = options; this.visible = false; this.destroyed = false; this.sent = [];
++      this.webContents = Object.assign(new EventEmitter(), { setWindowOpenHandler() {}, send: (...a) => this.sent.push(a) }); made.push(this); }
++    setMenuBarVisibility() {}
++    async loadFile(file, options) { this.loaded = { file, options }; this.emit("ready-to-show"); }
++    setContentSize(w, h) { this.size = [w, h]; }
++    show() { this.visible = true; } focus() {} isDestroyed() { return this.destroyed; } isVisible() { return this.visible; }
++    close() { this.destroyed = true; this.emit("closed"); }
++  }
++  return { BrowserWindow, ipcMain: { handle: (name, fn) => { handlers[name] = fn; } }, handlers, made };
++}
++
++test("the update window opens hidden in the theme's colour, in Hebrew right to left, checks, and does what its buttons say", async () => {
++  const { BrowserWindow, ipcMain, handlers, made } = fakeWindows();
++  const asked = [], opened = [];
++  let view = { phase: "error", detail: "Missing update for this computer", url: `${RELEASES}/tag/v0.1.5-win.3`, download: "https://evil.example/x.exe" };
++  const updates = { state: () => view, check: async (o) => asked.push(["check", o]), download: async () => asked.push("download"),
++    restart: async () => asked.push("restart") };
++  const win = createUpdateWindow({ BrowserWindow, ipcMain, shell: { openExternal: async (u) => opened.push(u) },
++    nativeTheme: { shouldUseDarkColors: true }, pageTheme: async () => "", language: () => "he", updates });
++  const w = await win.open();
++  assert.equal(made[0].options.show, false);
++  assert.equal(made[0].options.backgroundColor, "#0f0f11");
++  assert.equal(made[0].options.title, "עדכון תוכנה");
++  assert.deepEqual(made[0].loaded.options.query, { theme: "dark", palette: "", lang: "he", dir: "rtl" });
++  assert.match(made[0].loaded.file, /update[\\/]update\.html$/);
++  assert.equal(w.visible, false);                     // shown once its page has the height of what it shows
++  assert.deepEqual(asked, [["check", { interactive: true }]]);
++  const event = { sender: w.webContents };
++  await handlers["update-fit"](event, 300);
++  assert.deepEqual(w.size, [made[0].options.width, 300]);
++  assert.equal(w.visible, true);
++  await handlers["update-fit"](event, 9000);
++  assert.deepEqual(w.size, [made[0].options.width, 560]);
++  const loaded = await handlers["update-load"](event);
++  assert.equal(loaded.words.dir, "rtl");
++  assert.equal(loaded.words.restart, "הפעלה מחדש לעדכון");
++  assert.equal(loaded.state.detail, "חסר עדכון למחשב הזה");
++  await assert.rejects(async () => handlers["update-load"]({ sender: {} }), /Untrusted window/);
++  await handlers["update-action"](event, "download");
++  await handlers["update-action"](event, "restart");
++  await handlers["update-action"](event, "notes");
++  assert.equal(await handlers["update-action"](event, "open-download"), false, "only this repository's release pages");
++  assert.deepEqual(opened, [`${RELEASES}/tag/v0.1.5-win.3`]);
++  assert.deepEqual(asked.slice(1), ["download", "restart"]);
++  win.state({ phase: "downloading", percent: 40 });
++  assert.deepEqual(w.sent.at(-1), ["update-state", { phase: "downloading", percent: 40 }]);
++  w.webContents.emit("before-input-event", { preventDefault() {} }, { type: "keyDown", key: "Escape" });
++  assert.equal(w.destroyed, true);
++  for (const text of Object.values(WORDS)) assert.notEqual(updateWords("he")[Object.keys(WORDS).find((k) => WORDS[k] === text)], text, text);
++  assert.equal(updateWords("en").download, "Download");
++});
++
++test("the update window draws every state, with no Close button, and the page's notice and Settings use it", () => {
++  const page = read("desktop", "windows", "update", "update.js");
++  for (const phase of ["checking", "none", "available", "downloading", "ready", "installing"]) assert.match(page, new RegExp(`phase === "${phase}"`));
++  assert.match(page, /event\.key === "Escape"/);
++  assert.match(page, /\\u2066/, "versions keep their order in Hebrew");
++  const html = read("desktop", "windows", "update", "update.html");
++  assert.match(html, /default-src 'none'/);
++  assert.match(html, /shared\/boot\.js[\s\S]*<\/head>/);
++  const main = read("desktop", "main.js");
++  assert.match(main, /label: t\("Check for Updates…"\), click: WINDOWS \? \(\) => openUpdates\(\)/);
++  assert.match(main, /checkUpdates: \(\) => openUpdates\(\)/);
++  assert.match(main, /if \(WINDOWS\) windowsUpdates\(\)\.schedule\(\)/);
++  assert.match(main, /winUpdates\.beforeQuit\(event, \(\) => app\.quit\(\)\)/);
++  for (const name of ["open-updates", "download-update", "restart-to-update", "update-settings", "set-update-settings"]) {
++    assert.match(main, new RegExp(`ipcMain\\.handle\\("${name}"`));
++  }
++  const preload = read("desktop", "preload.js");
++  for (const name of ["openUpdates", "onUpdateState", "restartToUpdate", "downloadUpdate", "updateSettings", "setUpdateSettings"]) {
++    assert.match(preload, new RegExp(`${name}: process\\.platform === "win32"`));
++  }
++  const builder = read("desktop", "electron-builder.win.js");
++  for (const file of ["windows/updater.js", "windows/updatewindow.js", "windows/update/**/*"]) assert.ok(builder.includes(`"${file}"`), file);
++  const app = read("src", "freehand", "web", "app.js");
++  assert.match(app, /"Automatically check for updates"/);
++  assert.match(app, /"Automatically download updates in the background"/);
++  assert.match(read("src", "freehand", "web", "index.html"), /<script src="\/update-notice\.js"><\/script>/);
++  const notice = read("src", "freehand", "web", "update-notice.js");
++  assert.match(notice, /phase === "ready"/);
++  assert.match(notice, /restartToUpdate/);
++  assert.match(notice, /!s\.settings\?\.autoDownload/);
++  assert.match(read("src", "freehand", "web", "workbench.js"), /desktop\.openUpdates\) \{ desktop\.openUpdates\(\)/);
++});
++
++test("a 0.1.5-win.2 app, with the old flow, still finds 0.1.5-win.3 and its installer", () => {
++  for (const channel of ["preview", "stable"]) assert.equal(latestRelease([release], "0.1.5-win.2", channel), release);
++  assert.equal(installerNames("0.1.5-win.3", "win32", "x64", "")[0], NAME);
++  assert.equal(installerURL(release, "win32", "x64", ""), `${RELEASES}/download/v0.1.5-win.3/${NAME}`);
++  const builder = read("desktop", "electron-builder.win.js");
++  assert.match(builder, /artifactName: "Freehand-Unofficial-Windows-\$\{version\}-x64-Setup\.\$\{ext\}"/);
++  assert.match(builder, /provider: "github"/);
++  assert.equal(releaseNotes("x".repeat(5000)).length, 4001);
 +});
 diff --git a/tests/desktop_updates_windows.js b/tests/desktop_updates_windows.js
 new file mode 100644

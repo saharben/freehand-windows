@@ -37,7 +37,7 @@ foreach ($f in @("LICENSE.txt", "NOTICE-UNOFFICIAL.txt", "THIRD_PARTY_NOTICES.tx
 # Help -> About Freehand and minimize to tray are in the app (the archive's header lists its files)
 $asar = [System.IO.File]::ReadAllBytes((Join-Path $dir "resources\app.asar"))
 $header = [System.Text.Encoding]::UTF8.GetString($asar, 0, [Math]::Min($asar.Length, 4MB))
-foreach ($f in @('"about.js"', '"tray.js"', '"themes.js"', '"about.html"', '"boot.js"', '"palette.css"')) { if (-not $header.Contains($f)) { throw "app.asar lacks windows/$f" } }
+foreach ($f in @('"about.js"', '"tray.js"', '"themes.js"', '"about.html"', '"boot.js"', '"palette.css"', '"updater.js"', '"updatewindow.js"', '"update.html"')) { if (-not $header.Contains($f)) { throw "app.asar lacks windows/$f" } }
 $feed = Get-Content -Raw (Join-Path $dir "resources\app-update.yml")
 if ($feed -notmatch "owner: saharben" -or $feed -notmatch "repo: freehand-windows") { throw "app-update.yml points elsewhere:`n$feed" }
 

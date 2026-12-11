@@ -1,6 +1,6 @@
 # Freehand: overview and manual
 
-This manual has four parts: what Freehand is, what the unofficial Windows build adds, a few recommended workflows, and short troubleshooting notes. It describes upstream FreeHand v0.1.5 and the unofficial Windows build 0.1.5-win.2. A Hebrew version of this manual, [FREEHAND-MANUAL.he.md](FREEHAND-MANUAL.he.md), opens in the app when the language is Hebrew.
+This manual has four parts: what Freehand is, what the unofficial Windows build adds, a few recommended workflows, and short troubleshooting notes. It describes upstream FreeHand v0.1.5 and the unofficial Windows build 0.1.5-win.3. A Hebrew version of this manual, [FREEHAND-MANUAL.he.md](FREEHAND-MANUAL.he.md), opens in the app when the language is Hebrew.
 
 ## Contents
 
@@ -124,15 +124,18 @@ flowchart TD
     T --> OK{"Build and<br/>tests pass?"}
     OK -- "no" --> I["Nothing is released.<br/>One tracking issue is opened<br/>or updated"]
     OK -- "yes" --> RL["Publish the Windows release<br/>(upstream-win.n)<br/>installer, blockmap, latest.yml, SHA256SUMS"]
-    RL --> A["App checks 15 s after start<br/>and on Help → Check for Updates…"]
+    RL --> A["App checks quietly 15 s after start<br/>and every 4 hours (if the switch is on),<br/>or on Help → Check for Updates…"]
     A --> Q{"Newer<br/>release?"}
-    Q -- "no" --> Z["Nothing shown<br/>(startup check)"]
-    Q -- "yes" --> D["Asks: Freehand X is available.<br/>Download / Later"]
-    D -- "Download" --> V["Download, check the SHA-512<br/>from latest.yml"]
-    V --> RS["Asks: Restart and install / Later.<br/>Waits while tasks or terminals run"]
+    Q -- "no" --> Z["Nothing shown<br/>(the update window says up to date)"]
+    Q -- "yes" --> D{"Download in the<br/>background on?"}
+    D -- "no" --> AV["Notice: Update available.<br/>Download"]
+    AV --> V
+    D -- "yes" --> V["Download quietly, check the SHA-512<br/>from latest.yml"]
+    V --> RS["Notice: Update ready.<br/>Restart to update"]
+    RS --> IN["Installed on restart or quit,<br/>once tasks and terminals are done"]
 ```
 
-The app only reads releases from saharben/freehand-windows, never Microsoft's release feeds.
+The app only reads releases from saharben/freehand-windows, never Microsoft's release feeds. Since 0.1.5-win.3 it updates like other desktop apps: it checks and downloads quietly and shows a small notice above the sidebar's footer when an update is ready; **Restart to update** installs it, and so does quitting Freehand. Settings → **General** → **Updates** has the two switches (**Automatically check for updates**, **Automatically download updates in the background**), both on by default. Help → **Check for Updates…** opens the update window, which shows the check, the new version and its notes, the download's progress and **Restart to update**.
 
 ### Native port specifics
 
@@ -150,8 +153,8 @@ The app only reads releases from saharben/freehand-windows, never Microsoft's re
 | Skill installer | Settings → **Skills** → **Install…** | Reads a GitHub repository, a `tree/<branch>/<path>` folder, or a `.zip`. It lists the skills it finds, checks their front matter, and installs each one whole into the skills folder after you choose **Install**. |
 | Import… | Settings → **Skills** → **Import…** | For a single `SKILL.md`. Since win.3, a `.zip` picked here opens the Install… preview. Other non-text files are refused with a message. The name comes from the front matter or is a slug of the file name. |
 | Minimize to tray on close | Settings → **General** | **On by default.** Closing the window hides it to a tray icon. Click the icon to bring it back. The icon's menu has **Show Freehand**, **Check for Updates…** and **Quit**. The first time, a notification says Freehand is still running in the tray. Quit, **File → Quit** and `Ctrl+Q` still quit. |
-| About | **Help → About Freehand** | A window of its own with the build's version, the upstream version and commit, the unofficial notice, the copyright, and links to the repository, the licence and the third-party notices. It follows the theme and the language, and closes with `Esc` or **Close**. |
-| Updates | **Help → Check for Updates…** | Checks this repository's releases now. |
+| About | **Help → About Freehand** | A window of its own with the build's version, the upstream version and commit, the unofficial notice, the copyright, and links to the repository, the licence and the third-party notices. It follows the theme and the language, and closes with `Esc` or the title bar's close button. |
+| Updates | Automatic; **Help → Check for Updates…**; Settings → **General** → **Updates** | Checks quietly at start and every four hours, downloads in the background, and shows **Update ready → Restart to update** in the sidebar; the update is also installed when you quit. **Check for Updates…** opens the update window (checking, up to date, the new version and its notes, progress, restart, or what went wrong). Two switches, both on by default: automatic checks and automatic downloads. |
 | Freehand Manual | **Help → Freehand Manual** (`F1`), or Settings → **Freehand Manual** → **Open the manual** | Opens this manual in a window of its own. It works offline: the Markdown viewer and its Mermaid diagrams are bundled with the app, nothing is loaded from the internet. The Contents list on the left and the `#` links jump within the page, web links open in your default browser, and the colours follow the app's theme (the window opens in it, with no white flash). |
 | Hebrew | Settings → **Appearance** → **Language** → **עברית** | Translates the interface text (sidebar, settings, panels, buttons, tooltips). Names such as Freehand, MCP, GitHub, Git, gh, `SKILL.md` and `AGENTS.md` stay in English. The desktop menus (File, Edit, View, Window, Help), the tray menu, the update and recovery dialogs and the **About Freehand** window follow the language too, and the menus change at once when you switch. Since 0.1.5-win.2 the whole page is laid out right to left, the sidebar on the right, and it changes at once when you switch. Code, paths, terminals and diagrams stay left to right, and each chat message follows its own text, so an English reply reads left to right. The manual opens in Hebrew (`FREEHAND-MANUAL.he.md`), right to left; it falls back to English if the file is missing. |
 | Themes | Settings → **Appearance** → **Theme** | Besides System, Light and Dark: **CAB Parchment**, a warm paper theme, and **Omarchy (Tokyo Night)**, a dark blue one, both with the colours of the ADADP CAB application. They colour the page, Settings, the dropdowns, the manual and its diagrams, and About. |
@@ -186,6 +189,7 @@ A release is named `<upstream version>-win.<n>` and tagged `v<version>`. For exa
 | 0.1.4-win.2 | 9 Dec 2026 | `freehand acp` (ACP sessions) works on Windows. Hebrew now covers the desktop menus, tray, dialogs and About window, 138 more interface strings, and a Hebrew manual (right to left in the viewer) |
 | 0.1.5-win.1 | 10 Dec 2026 | Based on FreeHand v0.1.5: fallback compaction, escape-sequence safety and better mouse copy in the terminal, a private `~/.freehand`, MCP and undo fixes. The Windows patch is ported; the private-home check no longer breaks Windows; Hebrew for the new compaction note |
 | 0.1.5-win.2 | 11 Dec 2026 | Interface release: the Guide opens dark with no white flash, Hebrew for every string, the page right to left in Hebrew, the CAB Parchment and Omarchy (Tokyo Night) themes, and a designed About window |
+| 0.1.5-win.3 | 11 Dec 2026 | Quiet automatic updates (check, background download, Restart to update, install on quit) with two switches in Settings, and an update window instead of message boxes. The Hebrew model selector keeps a space after the icon; About is wider without a Close button |
 
 ### Where data and secrets live
 
