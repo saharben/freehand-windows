@@ -1638,7 +1638,7 @@ index 0000000..d6b3623
 +.notes p.item { padding-inline-start: 14px; text-indent: -10px; }
 diff --git a/desktop/windows/update/update.html b/desktop/windows/update/update.html
 new file mode 100644
-index 0000000..db3527d
+index 0000000..4458723
 --- /dev/null
 +++ b/desktop/windows/update/update.html
 @@ -0,0 +1,33 @@
@@ -1662,7 +1662,7 @@ index 0000000..db3527d
 +      <p id="detail" class="detail"></p>
 +    </div>
 +  </header>
-+  <div id="progress" class="progress" hidden><div class="bar"><span id="bar"></span></div><span id="amount" class="amount" dir="ltr"></span></div>
++  <div id="progress" class="progress" hidden><div class="bar"><span id="bar"></span></div><span id="amount" class="amount"></span></div>
 +  <p id="spinner" class="spinner" hidden><span></span><span></span><span></span></p>
 +  <section id="notes-box" class="notes-box" hidden>
 +    <h2 id="notes-title"></h2>
@@ -1677,10 +1677,10 @@ index 0000000..db3527d
 +</html>
 diff --git a/desktop/windows/update/update.js b/desktop/windows/update/update.js
 new file mode 100644
-index 0000000..f790b72
+index 0000000..3126222
 --- /dev/null
 +++ b/desktop/windows/update/update.js
-@@ -0,0 +1,91 @@
+@@ -0,0 +1,92 @@
 +// The update window's page: shows what the updater says (desktop/windows/updater.js) in the page's language and sends
 +// its buttons back. Esc (or the title bar's close button) closes the window; closing it never stops a download.
 +// Copyright (c) 2026 ADADP AI LTD, MIT License.
@@ -1734,7 +1734,8 @@ index 0000000..f790b72
 +      heading = fill(words.downloading, { v: s.version });
 +      show("progress", true);
 +      $("bar").style.width = `${Math.max(2, s.percent || 0)}%`;
-+      $("amount").textContent = s.total ? `${s.percent || 0}% · ${fill(words.progress, { a: size(s.transferred || 0), b: size(s.total) })}` : `${s.percent || 0}%`;
++      const pct = fill("{p}", { p: `${s.percent || 0}%` });
++      $("amount").textContent = s.total ? `${pct} · ${fill(words.progress, { a: size(s.transferred || 0), b: size(s.total) })}` : pct;
 +      buttons = [button("releaseNotes", "notes", "link")];
 +    } else if (phase === "ready") {
 +      heading = words.ready; detail = fill(words.readyDetail, { v: s.version });
