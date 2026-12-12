@@ -30,7 +30,7 @@ jobs:
     with:
       upstream_tag: ${{ inputs.upstream_tag }}
     permissions:
-      contents: read
+      contents: write   # build.yml's resolve job needs it only to see draft releases; its other jobs stay read-only
 
   publish:
     needs: build
