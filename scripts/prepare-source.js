@@ -9,7 +9,8 @@
 //      git apply, with no --reject, no --3way and no whitespace relaxation.
 // Any failure stops it with a message that names the patch or overlay, the path and git's own error.
 //
-//   node scripts/prepare-source.js --src <checkout> --patch <file> [--overlay <dir> | --no-overlay] [--tree-digest]
+//   node scripts/prepare-source.js --src <checkout> [--patch <file>] [--overlay <dir> | --no-overlay] [--tree-digest]
+// The defaults are this repository's patches/freehand-windows-integration.patch and overlay/.
 //
 // --tree-digest prints the git tree ID of the prepared checkout (all files, upstream's modes kept) without touching its
 // index, so two preparations can be compared. Built-in modules only.
@@ -149,7 +150,8 @@ function parseArgs(argv) {
     else if (a === "--tree-digest") opts.digest = true;
     else throw new PrepError("unknown argument " + a);
   }
-  if (!opts.src || !opts.patch) throw new PrepError("usage: prepare-source.js --src <checkout> --patch <file> [--overlay <dir> | --no-overlay] [--tree-digest]");
+  if (!opts.src) throw new PrepError("usage: prepare-source.js --src <checkout> [--patch <file>] [--overlay <dir> | --no-overlay] [--tree-digest]");
+  if (!opts.patch) opts.patch = path.join(__dirname, "..", "patches", "freehand-windows-integration.patch");
   if (opts.noOverlay && opts.overlay) throw new PrepError("--overlay and --no-overlay together");
   if (!opts.noOverlay && !opts.overlay) opts.overlay = path.join(__dirname, "..", "overlay");
   if (opts.noOverlay) opts.overlay = null;
