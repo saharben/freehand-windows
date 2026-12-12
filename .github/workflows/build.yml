@@ -56,7 +56,9 @@ jobs:
           if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then echo "::error::Bad upstream tag: $tag"; exit 1; fi
           version="${INPUT_VERSION:-}"
           if [ -z "$version" ]; then
-            existing=$(gh release list -R "$GITHUB_REPOSITORY" --limit 500 --json tagName --jq '.[].tagName' || true)
+            # a failed lookup must stop the build, not look like "no releases yet" (which would give a wrong version)
+            existing=$(gh release list -R "$GITHUB_REPOSITORY" --limit 500 --json tagName --jq '.[].tagName') ||
+              { echo "::error::Could not list this repository's releases, so the next version is unknown"; exit 1; }
             version=$(node scripts/next-version.js "$tag" $existing)
           fi
           if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-([0-9A-Za-z.-]+\.)?win\.[0-9]+$ ]]; then echo "::error::Bad version: $version"; exit 1; fi
@@ -64,9 +66,62 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "Building FreeHand $tag as $version" >> "$GITHUB_STEP_SUMMARY"
 
-  build:
+  # Quick Linux check before the long Windows build: the overlay and the integration patch apply cleanly to the exact
+  # upstream tag, the port's Python and JavaScript parse, and our own script tests pass. No Electron, no PyInstaller.
+  preflight:
     needs: resolve
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      UPSTREAM_TAG: ${{ needs.resolve.outputs.upstream_tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22.23.5"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.14"
+      - name: Our own script tests
+        run: node --test scripts/prepare-source.test.js scripts/next-version.test.js scripts/check-whatsnew.test.js
+      - name: Prepare the upstream source (overlay, then the integration patch)
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/logs"
+          git -c core.autocrlf=false -c advice.detachedHead=false clone --quiet --depth 1 --branch "$UPSTREAM_TAG"             https://github.com/microsoft/FreeHand.git "$RUNNER_TEMP/up"
+          echo "upstream $UPSTREAM_TAG commit $(git -C "$RUNNER_TEMP/up" rev-parse HEAD)" | tee "$RUNNER_TEMP/logs/patch-apply.log"
+          node scripts/prepare-source.js --src "$RUNNER_TEMP/up" --tree-digest 2>&1 | tee -a "$RUNNER_TEMP/logs/patch-apply.log"
+          echo "Preflight: $UPSTREAM_TAG prepared, $(grep '^prepared-tree' "$RUNNER_TEMP/logs/patch-apply.log")" >> "$GITHUB_STEP_SUMMARY"
+      - name: Syntax checks of the port's Python and JavaScript
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/up"
+          # the files the port adds (overlay/) and the upstream files the integration patch changes
+          mapfile -t files < <( { (cd overlay && find . -type f | sed 's|^\./||'); git -C "$src" diff --name-only; } | sort -u)
+          mapfile -t py < <(printf '%s\n' "${files[@]}" | grep -E '\.py$' || true)
+          mapfile -t js < <(printf '%s\n' "${files[@]}" | grep -E '\.(js|cjs|mjs)$' || true)
+          echo "${#py[@]} Python files, ${#js[@]} JavaScript files"
+          test "${#py[@]}" -gt 0 && test "${#js[@]}" -gt 0
+          (cd "$src" && PYTHONDONTWRITEBYTECODE=1 uv run --no-project --python 3.12.10 python -m py_compile "${py[@]}")
+          for f in "${js[@]}"; do node --check "$src/$f"; done
+          echo "Preflight: py_compile on ${#py[@]} Python files and node --check on ${#js[@]} JavaScript files passed" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload the preflight log
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-logs
+          path: ${{ runner.temp }}/logs/
+          if-no-files-found: warn
+          retention-days: 30
+
+  build:
+    needs: [resolve, preflight]
+    # pinned to the image behind windows-latest at the time (Windows Server 2025 with Visual Studio 2026)
+    runs-on: windows-2025
     timeout-minutes: 90
     permissions:
       contents: read
@@ -82,8 +137,10 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "22"
+          node-version: "22.23.5"
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.14"
       - name: Our own script tests
         run: node --test scripts/next-version.test.js scripts/check-whatsnew.test.js
       - name: Build (patch, tests, PyInstaller, electron-builder --publish never)

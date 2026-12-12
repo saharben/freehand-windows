@@ -36,6 +36,10 @@ param(
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 $PSNativeCommandUseErrorActionPreference = $false
+# Exact versions, the ones the 0.1.5-win.4 release build resolved to, so a new release of one of them cannot change a
+# build unannounced
+$PythonVersion = "3.12.10"
+$PyInstallerPins = @("--with", "pyinstaller==6.22.3", "--with", "pyinstaller-hooks-contrib==2026.11")
 
 function Step($text) { Write-Host "`n==> $text" -ForegroundColor Cyan }
 function Run([string] $What, [scriptblock] $Block, [string] $Log = "") {
@@ -116,12 +120,24 @@ try {
   Copy-Item (Join-Path $repoRoot "whatsnew\releases.json") (Join-Path $newsDir "releases.json") -Force
 
   $env:PYTHONUTF8 = "1"
-  Step "Installing Python dependencies (uv, Python 3.12)"
-  Run "uv sync" { uv sync --python 3.12 --extra dev } (Join-Path $Logs "uv-sync.log")
+  Step "Installing Python dependencies (uv, Python $PythonVersion)"
+  Run "uv sync" { uv sync --python $PythonVersion --extra dev } (Join-Path $Logs "uv-sync.log")
 
   Step "Installing Node dependencies"
   Push-Location desktop
   try { Run "npm ci" { npm ci --no-audit --no-fund } (Join-Path $Logs "npm-ci.log") } finally { Pop-Location }
+
+  Step "Tool versions"
+  Run "Tool versions" {
+    git --version
+    Write-Output "node $(node --version)"
+    Write-Output "npm $(npm --version)"
+    uv --version
+    uv run --no-sync python --version
+    Write-Output "PyInstaller $(uv run --no-sync @PyInstallerPins python -m PyInstaller --version)"
+    Push-Location desktop
+    try { Write-Output "electron-builder $(npx --no-install electron-builder --version)" } finally { Pop-Location }
+  } (Join-Path $Logs "tool-versions.log")
 
   if (-not $SkipTests) {
     Step "Required tests: the Windows port and the updater"
@@ -139,7 +155,7 @@ try {
   }
 
   Step "Freezing the CLI (PyInstaller)"
-  Run "PyInstaller bundle" { uv run --with pyinstaller python desktop/scripts/bundle-cli.py } (Join-Path $Logs "bundle-cli.log")
+  Run "PyInstaller bundle" { uv run --python $PythonVersion @PyInstallerPins python desktop/scripts/bundle-cli.py } (Join-Path $Logs "bundle-cli.log")
 
   Step "Building the installer (electron-builder, NSIS x64, $Version)"
   Push-Location desktop
