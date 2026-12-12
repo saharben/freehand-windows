@@ -6,7 +6,26 @@
 
 - `overlay/`: the files the Windows port adds to FreeHand, at their upstream-relative paths. Edit them like ordinary files. `.gitattributes` marks them `-text`, so git never changes their line endings.
 - `patches/freehand-windows-integration.patch`: the port's edits to upstream's own files (37 files on v0.1.5). It is one patch, applied strictly.
-- `scripts/prepare-source.js`: run on a clean upstream checkout. It copies the overlay, refusing to overwrite an existing path, symlinks, and paths that leave the checkout. It then runs `git apply --check` and `git apply`, with no `--reject`, `--3way` or whitespace relaxation. Any failure names the patch or file and quotes git. `--tree-digest` prints the prepared tree's git ID.
+- `scripts/prepare-source.js`: run on a clean, disposable upstream checkout. It copies the overlay, then runs `git apply --check` and `git apply`, with no `--reject`, `--3way` or whitespace relaxation. Any failure names the patch or file and quotes git. `--tree-digest` prints the prepared tree's git ID.
+
+### Overlay restrictions
+
+Before it copies anything, preparation checks every overlay file and stops at the first problem. The same rules apply on Linux and on Windows, so the Linux preflight catches a bad overlay before a Windows runner starts. It refuses:
+
+- absolute paths, drive letters, and empty, `.` or `..` path segments;
+- symlinks and anything that is not a regular file, in the overlay;
+- a path that goes through a symlink in the checkout, or that already exists there (the overlay never overwrites upstream files);
+- a `.git` path segment in any letter case;
+- Windows reserved device names, also with an extension (`NUL`, `con.py`, `COM1.log`);
+- characters Windows does not allow in file names (`< > : " | ? *` and control characters), which also covers alternate data stream syntax (`file.txt:stream`);
+- path segments that end in a space or a period;
+- paths that differ only in letter case, either from another overlay path or from a path already in the checkout.
+
+### If preparation fails
+
+Preparation needs a clean, disposable upstream checkout: a fresh clone of the upstream tag, used for one build. The overlay is copied before the patch is applied, so a failed preparation can leave the checkout partly prepared. Nothing is rolled back, and a checkout you supplied is never deleted. Do not build from or reuse such a checkout: discard it and start again from a fresh one.
+
+The build pipeline stops when preparation fails. `Build-FreehandWindows.ps1` throws on a non-zero exit from `prepare-source.js`, and the workflow stops at that step. The build script also deletes and re-clones its own `FreeHand-<tag>` checkout on every run.
 
 ```sh
 git -c core.autocrlf=false clone --depth 1 --branch v0.1.5 https://github.com/microsoft/FreeHand.git up
@@ -22,6 +41,15 @@ node --test scripts/prepare-source.test.js
 - **Edit to an upstream file:** change it in a prepared checkout, then regenerate the patch from that checkout's tracked changes. The overlay files are untracked there, so `git diff` leaves them out:
   `git -c core.autocrlf=false -c core.abbrev=7 diff --no-color --no-ext-diff --binary > patches/freehand-windows-integration.patch`
 - **New upstream tag:** if the patch no longer applies, the error names the file and hunk. If upstream adds a file with the same path as an overlay file, preparation stops with a collision.
+
+## Build checks and pins
+
+`build.yml` runs a quick Linux **preflight** before the Windows build. The Windows build needs it and does not start without it.
+
+- **Release notes:** the preflight runs `node scripts/check-whatsnew.js "$VERSION"` for the version being built, so missing or inconsistent What's new or CHANGELOG notes stop the build before any Windows runner starts. (A local `-win.0` build skips the per-version check.)
+- **Source identity:** the preflight clones the upstream tag, records the upstream commit and, after `prepare-source.js`, the prepared tree's git ID (`node scripts/source-identity.js commit|tree --src <checkout>`), and passes both to the build job as outputs. The Windows build clones the tag again and stops with an error if the commit differs, right after the clone, and again if the prepared tree differs, right after preparation. Both happen before `uv sync` and `npm ci`. In CI the IDs are required (`-RequireIdentity`): missing, empty, malformed or different IDs fail the build. A standalone local build can leave them out, and then only prints them; an ID that is given must still be valid and match.
+- **If the two differ:** the tag moved (upstream force-pushed it), or preparation behaves differently on Windows. Do not re-run until you know which; compare the `patch-apply.log` of the preflight and of the build.
+- **Pins** (the versions the 0.1.5-win.4 release build resolved to; change them on purpose, not by accident): runner `windows-2025`, Node.js 22.23.5, uv 0.13.14, Python 3.12.10, PyInstaller 6.22.3, pyinstaller-hooks-contrib 2026.11. The build log lists the tool versions it used (`tool-versions.log`).
 
 ## Parity proof (v0.1.5, December 2026)
 

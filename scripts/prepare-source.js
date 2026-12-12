@@ -4,10 +4,13 @@
 //
 // Prepares a clean microsoft/FreeHand checkout for the Windows build:
 //   1. copies overlay/ (the files the port adds; upstream has none of them) into the checkout, refusing to overwrite
-//      any path that already exists there, and rejecting symlinks and any path that would land outside it;
+//      any path that already exists there, and rejecting symlinks, any path that would land outside it, names that
+//      Windows or Git treat specially, and paths that differ from another path only in case;
 //   2. applies the integration patch (the port's edits to upstream's own files) strictly: git apply --check, then
 //      git apply, with no --reject, no --3way and no whitespace relaxation.
-// Any failure stops it with a message that names the patch or overlay, the path and git's own error.
+// Every overlay check runs before any file is copied. Any failure stops it with a message that names the patch or
+// overlay, the path and git's own error. It needs a clean, disposable upstream checkout: a failure after copying began
+// may leave the checkout partly prepared, and it is never cleaned up or reused automatically.
 //
 //   node scripts/prepare-source.js --src <checkout> [--patch <file>] [--overlay <dir> | --no-overlay] [--tree-digest]
 // The defaults are this repository's patches/freehand-windows-integration.patch and overlay/.
@@ -23,14 +26,68 @@ const { spawnSync } = require("node:child_process");
 class PrepError extends Error {}
 
 // A relative overlay path, checked as text: no absolute paths, drive letters, empty, "." or ".." segments.
+// Each segment must also be a name that Windows stores unchanged (see checkPortableName). The same rules apply on Linux
+// and on Windows, so the Linux preflight rejects a bad overlay before a Windows runner starts.
 function checkRelPath(rel) {
   if (typeof rel !== "string" || !rel) throw new PrepError("overlay: empty path");
   if (path.isAbsolute(rel) || path.win32.isAbsolute(rel) || /^[A-Za-z]:/.test(rel)) throw new PrepError("overlay: absolute path " + JSON.stringify(rel));
   const parts = rel.split(/[\\/]/);
   for (const part of parts) {
     if (part === "" || part === "." || part === "..") throw new PrepError("overlay: path traversal in " + JSON.stringify(rel));
+    checkPortableName(part, rel);
   }
   return parts;
+}
+
+// Windows reserved device names: the name itself, or the name followed by an extension (NUL.txt, com1.log).
+const RESERVED_NAME = /^(?:con|prn|aux|nul|com[1-9\u00b9\u00b2\u00b3]|lpt[1-9\u00b9\u00b2\u00b3])(?:\.|$)/i;
+
+// One path segment, refused if Windows would treat it specially or could not store it:
+//   .git in any case (Git metadata; Windows also ignores case and trailing dots and spaces, which are refused below),
+//   reserved device names, characters Windows forbids (< > : " | ? * and control characters; ":" also starts an
+//   alternate data stream), and names ending in a space or a period (Windows strips those).
+function checkPortableName(part, rel) {
+  const where = JSON.stringify(part) + " in " + JSON.stringify(rel);
+  if (part.toLowerCase() === ".git") throw new PrepError("overlay: " + where + " is Git metadata (.git)");
+  if (RESERVED_NAME.test(part)) throw new PrepError("overlay: " + where + " is a Windows reserved device name");
+  if (/[<>:"|?*\u0000-\u001f]/.test(part)) {
+    throw new PrepError("overlay: " + where + (part.includes(":") ? " uses Windows alternate data stream syntax or another" : " has a") + " character Windows does not allow in file names");
+  }
+  if (/[ .]$/.test(part)) throw new PrepError("overlay: " + where + " ends in a space or a period, which Windows strips");
+}
+
+// Every path in the checkout (files, folders, symlinks), keyed by its lower-case form, so an overlay path that differs
+// from an upstream path only in case is caught on Linux too. The checkout's own .git folder is not listed.
+function indexCheckout(srcRoot) {
+  const index = new Map();
+  (function walk(dir, relParts) {
+    for (const name of fs.readdirSync(dir)) {
+      if (!relParts.length && name === ".git") continue;
+      const parts = relParts.concat(name);
+      const rel = parts.join("/");
+      index.set(rel.toLowerCase(), rel);
+      if (fs.lstatSync(path.join(dir, name)).isDirectory()) walk(path.join(dir, name), parts);
+    }
+  })(srcRoot, []);
+  return index;
+}
+
+// Case-insensitive collisions: two overlay paths (or folders) that differ only in case, and overlay paths that differ
+// from an existing checkout path only in case. Exact collisions with the checkout are reported by destination().
+function checkCaseCollisions(files, checkout) {
+  const overlayPaths = new Map();   // lower-case overlay path or folder -> the spelling first seen
+  for (const f of files) {
+    const parts = f.rel.split("/");
+    for (let i = 1; i <= parts.length; i++) {
+      const p = parts.slice(0, i).join("/");
+      const key = p.toLowerCase();
+      const seen = overlayPaths.get(key);
+      if (seen === undefined) overlayPaths.set(key, p);
+      else if (seen !== p) throw new PrepError("overlay: " + p + " and " + seen + " differ only in case; Windows treats them as the same path");
+      const up = checkout.get(key);
+      if (up !== undefined && up !== p) throw new PrepError("overlay: " + p + " differs only in case from " + up + " in the checkout; Windows treats them as the same path");
+    }
+  }
 }
 
 // Every regular file under the overlay, as { rel, abs, mode }. Symlinks and other special files are refused.
@@ -74,7 +131,9 @@ function destination(srcRoot, rel) {
 }
 
 function copyOverlay(srcRoot, overlayDir, log) {
-  const files = listOverlay(overlayDir);
+  const files = listOverlay(overlayDir);                                          // symlinks and special files refused
+  for (const f of files) checkRelPath(f.rel);                                      // unsafe or Windows-incompatible names
+  checkCaseCollisions(files, indexCheckout(srcRoot));                              // paths that differ only in case
   const plan = files.map((f) => ({ ...f, dest: destination(srcRoot, f.rel) }));   // check everything before writing
   for (const f of plan) {
     fs.mkdirSync(path.dirname(f.dest), { recursive: true });
@@ -166,8 +225,10 @@ if (require.main === module) {
     console.log("prepare-source: OK");
   } catch (e) {
     console.error("prepare-source: FAILED\n" + (e instanceof PrepError ? e.message : e.stack || String(e)));
+    console.error("The checkout may be partly prepared (for example, overlay files copied before the patch failed). " +
+      "Do not build or reuse it: discard it and start again from a fresh, clean upstream checkout.");
     process.exit(1);
   }
 }
 
-module.exports = { prepare, listOverlay, destination, checkRelPath, applyPatch, treeDigest, failedPaths, PrepError };
+module.exports = { prepare, listOverlay, destination, checkRelPath, checkPortableName, applyPatch, treeDigest, failedPaths, PrepError };
