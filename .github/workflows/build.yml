@@ -66,16 +66,22 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "Building FreeHand $tag as $version" >> "$GITHUB_STEP_SUMMARY"
 
-  # Quick Linux check before the long Windows build: the overlay and the integration patch apply cleanly to the exact
-  # upstream tag, the port's Python and JavaScript parse, and our own script tests pass. No Electron, no PyInstaller.
+  # Quick Linux check before the long Windows build: the release notes of the version exist, the overlay and the
+  # integration patch apply cleanly to the exact upstream tag, the port's Python and JavaScript parse, and our own script
+  # tests pass. No Electron, no PyInstaller. It also fixes which upstream commit and which prepared tree the Windows build
+  # must have: the build clones the tag again and stops, before installing anything, if either differs.
   preflight:
     needs: resolve
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
+    outputs:
+      upstream_commit: ${{ steps.prepare.outputs.upstream_commit }}
+      prepared_tree: ${{ steps.prepare.outputs.prepared_tree }}
     env:
       UPSTREAM_TAG: ${{ needs.resolve.outputs.upstream_tag }}
+      VERSION: ${{ needs.resolve.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -87,15 +93,31 @@ jobs:
         with:
           version: "0.13.14"
       - name: Our own script tests
-        run: node --test scripts/prepare-source.test.js scripts/next-version.test.js scripts/check-whatsnew.test.js
-      - name: Prepare the upstream source (overlay, then the integration patch)
+        run: node --test scripts/prepare-source.test.js scripts/source-identity.test.js scripts/next-version.test.js scripts/check-whatsnew.test.js
+      - name: Release notes of this version (What's new and CHANGELOG)
+        run: |
+          set -euo pipefail
+          # an empty or odd version would make the check skip the notes of the version, so refuse it here
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-([0-9A-Za-z.-]+\.)?win\.[0-9]+$ ]] || { echo "::error::Bad or missing version: '$VERSION'"; exit 1; }
+          node scripts/check-whatsnew.js "$VERSION"
+          echo "Preflight: release notes of $VERSION match CHANGELOG.md" >> "$GITHUB_STEP_SUMMARY"
+      - id: prepare
+        name: Prepare the upstream source (overlay, then the integration patch)
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/logs"
-          git -c core.autocrlf=false -c advice.detachedHead=false clone --quiet --depth 1 --branch "$UPSTREAM_TAG"             https://github.com/microsoft/FreeHand.git "$RUNNER_TEMP/up"
-          echo "upstream $UPSTREAM_TAG commit $(git -C "$RUNNER_TEMP/up" rev-parse HEAD)" | tee "$RUNNER_TEMP/logs/patch-apply.log"
-          node scripts/prepare-source.js --src "$RUNNER_TEMP/up" --tree-digest 2>&1 | tee -a "$RUNNER_TEMP/logs/patch-apply.log"
-          echo "Preflight: $UPSTREAM_TAG prepared, $(grep '^prepared-tree' "$RUNNER_TEMP/logs/patch-apply.log")" >> "$GITHUB_STEP_SUMMARY"
+          log="$RUNNER_TEMP/logs/patch-apply.log"
+          git -c core.autocrlf=false -c advice.detachedHead=false clone --quiet --depth 1 --branch "$UPSTREAM_TAG" \
+            https://github.com/microsoft/FreeHand.git "$RUNNER_TEMP/up"
+          commit=$(node scripts/source-identity.js commit --src "$RUNNER_TEMP/up")
+          echo "upstream $UPSTREAM_TAG: $commit" | tee "$log"
+          node scripts/prepare-source.js --src "$RUNNER_TEMP/up" 2>&1 | tee -a "$log"
+          tree=$(node scripts/source-identity.js tree --src "$RUNNER_TEMP/up")
+          echo "$tree" | tee -a "$log"
+          # the two IDs the Windows build must reproduce; pipefail and set -e stop here if either could not be read
+          echo "upstream_commit=${commit#upstream-commit }" >> "$GITHUB_OUTPUT"
+          echo "prepared_tree=${tree#prepared-tree }" >> "$GITHUB_OUTPUT"
+          echo "Preflight: $UPSTREAM_TAG prepared, $commit, $tree" >> "$GITHUB_STEP_SUMMARY"
       - name: Syntax checks of the port's Python and JavaScript
         run: |
           set -euo pipefail
@@ -131,7 +153,15 @@ jobs:
     env:
       UPSTREAM_TAG: ${{ needs.resolve.outputs.upstream_tag }}
       VERSION: ${{ needs.resolve.outputs.version }}
+      # what the Linux preflight found; the build stops unless its own clone and prepared tree are identical
+      EXPECTED_UPSTREAM_COMMIT: ${{ needs.preflight.outputs.upstream_commit }}
+      EXPECTED_PREPARED_TREE: ${{ needs.preflight.outputs.prepared_tree }}
     steps:
+      - name: Require the preflight's source identity
+        run: |
+          foreach ($v in "EXPECTED_UPSTREAM_COMMIT", "EXPECTED_PREPARED_TREE") {
+            if ([Environment]::GetEnvironmentVariable($v) -cnotmatch '^[0-9a-f]{40}\z') { throw "$v is missing or not a 40-digit lowercase hex ID" }
+          }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -142,10 +172,11 @@ jobs:
         with:
           version: "0.13.14"
       - name: Our own script tests
-        run: node --test scripts/next-version.test.js scripts/check-whatsnew.test.js
+        run: node --test scripts/source-identity.test.js scripts/next-version.test.js scripts/check-whatsnew.test.js
       - name: Build (patch, tests, PyInstaller, electron-builder --publish never)
         run: >
           ./scripts/Build-FreehandWindows.ps1 -Ref $env:UPSTREAM_TAG -Version $env:VERSION
+          -RequireIdentity -ExpectedUpstreamCommit $env:EXPECTED_UPSTREAM_COMMIT -ExpectedPreparedTree $env:EXPECTED_PREPARED_TREE
           -WorkDir (Join-Path $env:RUNNER_TEMP "fhb") -OutDir "$env:GITHUB_WORKSPACE\out" -FullSuite
       - name: Verify the release files
         run: node scripts/verify-release.js out $env:VERSION
